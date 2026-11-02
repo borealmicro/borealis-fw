@@ -1,0 +1,18 @@
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define BOARD_LED_STAT      CONFIG_BOARD_LED_STAT
+#define BOARD_UART_TX       CONFIG_BOARD_UART_TX
+#define BOARD_UART_RX       CONFIG_BOARD_UART_RX
+#define BOARD_LEAF_EDGE     CONFIG_BOARD_LEAF_EDGE
+#define BOARD_USER_BUTTON   CONFIG_BOARD_USER_BUTTON
+#define BOARD_I2C_SCL       CONFIG_BOARD_I2C_SCL
+#define BOARD_I2C_SDA       CONFIG_BOARD_I2C_SDA
+#define BOARD_I2S_WS        CONFIG_BOARD_I2S_WS
+#define BOARD_I2S_CLK       CONFIG_BOARD_I2S_CLK
+#define BOARD_I2S_DATA      CONFIG_BOARD_I2S_DATA
+
+#ifdef __cplusplus
+}
+#endif

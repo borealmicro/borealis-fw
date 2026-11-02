@@ -1,0 +1,126 @@
+# Borealis Firmware
+
+Open source Matter-enabled light firmware for the Borealis controller, built on ESP32-C3 using ESP-IDF and the ESP-Matter framework. Controls Nanoleaf Aurora Light Panel tiles and exposes them as a Matter Extended Color Light to Apple Home and other Matter controllers.
+
+## Prerequisites
+
+- [Visual Studio Code](https://code.visualstudio.com/)
+- [Espressif IDF Extension for VS Code](https://marketplace.visualstudio.com/items?itemName=espressif.esp-idf-extension)
+
+## Development Environment Setup
+
+1. **Install the Espressif IDF Extension** from the VS Code marketplace.
+
+2. **Install ESP-IDF v5.4.3 with CMake** via the extension setup wizard:
+   - Open the command palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and run **ESP-IDF: Configure ESP-IDF Extension**
+   - Select **Express** install
+   - Choose version **v5.4.3**
+   - Let the wizard install ESP-IDF, the toolchain, and CMake automatically
+
+3. **Clone this repository:**
+   ```bash
+   git clone https://github.com/borealmicro/borealis-fw.git
+   cd borealis-fw
+   ```
+
+## Building
+
+### Signing key
+
+Builds are signed (`CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES`), and a controller only accepts firmware updates signed with the same key as the firmware it runs. The key lives in `keys/firmware_signing_key.pem`, which is gitignored. Create your own before the first build:
+
+```bash
+mkdir -p keys
+espsecure.py generate_signing_key --version 2 --scheme rsa3072 keys/firmware_signing_key.pem
+```
+
+Keep a backup: a controller flashed with firmware signed by a key you've lost only takes updates over USB again. Controllers running official Borealis releases won't accept your builds over Wi-Fi; flash them over USB instead.
+
+### First build
+
+```bash
+idf.py set-target esp32c3
+idf.py build
+```
+
+The first build downloads managed components and compiles the full toolchain — this takes a few minutes. Subsequent builds are incremental.
+
+### Build output
+
+| File | Description |
+|---|---|
+| `build/borealis-aurora.bin` | Signed application firmware (`borealis-<model>.bin`, the model is set in `CMakeLists.txt`) |
+| `build/bootloader/bootloader.bin` | Bootloader |
+| `build/partition_table/partition-table.bin` | Partition table |
+
+## Flashing and Monitoring
+
+The Espressif extension provides one-click flash and monitor buttons in the VS Code status bar. Alternatively, use the CLI:
+
+```bash
+idf.py -p <port> flash monitor
+```
+
+Press `Ctrl+]` to exit the monitor. On macOS the port is typically `/dev/cu.usbmodem*`; on Linux `/dev/ttyACM*` or `/dev/ttyUSB*`.
+
+## Commissioning
+
+On first boot the device enters commissioning mode. Scan the QR code below with your Home app to pair it. The device advertises as a Matter Extended Color Light and is compatible with Apple Home, Google Home, and Amazon Alexa.
+
+![Matter commissioning QR code](https://raw.githubusercontent.com/espressif/esp-matter/main/docs/_static/matter_qrcode_20202021_3840.png)
+
+**Manual pairing code:** `3497-011-2332`
+
+To set it up from the Borealis app instead (Wi-Fi over Bluetooth, no Matter controller needed), double-click the user button while it's waiting to be commissioned.
+
+To factory reset and re-commission, hold the user button for 10 seconds until the status LED blinks rapidly, then release it.
+
+> **Notice:** The Borealis controller is not Matter certified. This firmware uses the default development Vendor ID (`0xFFF1`), test discriminator, and test passcode provided by the ESP-Matter SDK and is intended for personal and development use only. It has not undergone the CSA certification process required for commercial Matter products.
+
+## Local network API
+
+Besides Matter, the controller has an HTTP API ([docs/http-api.md](docs/http-api.md)) and a UDP API ([docs/udp-api.md](docs/udp-api.md)) for low-latency control, used by the Borealis app and the [Home Assistant integration](https://github.com/borealmicro/borealis-ha).
+
+**There's no authentication.** Anything on your network can control the light, rename it, change its scenes, or install firmware. Firmware must still be signed with the right key (see [Signing key](#signing-key)). Keep the controller on a network you trust.
+
+## Project Structure
+
+```
+borealis-fw/
+├── main/
+│   ├── app_main.cpp          # Entry point: init order, Matter start
+│   ├── app_driver.cpp        # Matter attribute callbacks, Matter <-> scene engine sync, button
+│   ├── borealis_ctrl/        # HTTP API, UDP API, mDNS, device name, firmware updates
+│   ├── scene_engine/         # Scene registry, render task, effects/ (one file per engine)
+│   ├── nanoleaf/             # Tile discovery, layout and serial protocol
+│   ├── audio_analysis/       # Microphone analysis: levels, bands, beats, tempo
+│   ├── audio_engine/         # I2S microphone task, on only while an audio scene runs
+│   ├── auto_brightness/      # Lux-to-brightness curve
+│   ├── lux_sensor/           # VEML7700 ambient light sensor
+│   ├── wifi_setup/           # Wi-Fi setup over Bluetooth for the app
+│   └── status_display/       # Status LED and setup progress on the tiles
+├── boards/borealis/          # Pin assignments (Kconfig)
+├── docs/                     # HTTP and UDP API references, audio analysis notes
+├── sdkconfig.defaults        # Default build configuration
+└── partitions.csv            # Flash partition layout (two OTA slots)
+```
+
+## Troubleshooting
+
+**Components not found** — Run `idf.py reconfigure` to fetch managed components.
+
+**CMake errors after config change** — Run `idf.py fullclean` then rebuild.
+
+**Tile not detected at boot** — Check that your USB-C power adapter is capable of the 20V PD profile and that the controller is properly inserted into a tile. The discovery log will show which root tile edge faces the controller.
+
+## Resources
+
+- [ESP-IDF Documentation](https://docs.espressif.com/projects/esp-idf/en/v5.4.3/esp32c3/)
+- [ESP-Matter Documentation](https://docs.espressif.com/projects/esp-matter/en/latest/)
+- [Matter Specification](https://csa-iot.org/all-solutions/matter/)
+- [Nanoleaf Light Panels Protocol](https://kronoshacker.blogspot.com/2018/01/playing-with-aurora-led-panels.html)
+- [Borealis hardware](https://github.com/borealmicro/borealis-hw) (schematics and PCB)
+
+## License
+
+MIT License — see [LICENSE](LICENSE) for details.
