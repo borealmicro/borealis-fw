@@ -1,5 +1,9 @@
 # Borealis Firmware
 
+**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP/UDP API, used by the Borealis app and the Home Assistant integration. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels).
+
+**This repository** is the firmware that runs on the controller.
+
 Open source Matter-enabled light firmware for the Borealis controller, built on ESP32-C3 using ESP-IDF and the ESP-Matter framework. Controls Nanoleaf Aurora Light Panel tiles and exposes them as a Matter Extended Color Light to Apple Home and other Matter controllers.
 
 ## Prerequisites
@@ -120,6 +124,15 @@ borealis-fw/
 - [Matter Specification](https://csa-iot.org/all-solutions/matter/)
 - [Nanoleaf Light Panels Protocol](https://kronoshacker.blogspot.com/2018/01/playing-with-aurora-led-panels.html)
 - [Borealis hardware](https://github.com/borealmicro/borealis-hw) (schematics and PCB)
+
+## Borealis repositories
+
+| Repository | What it holds |
+|---|---|
+| **borealis-fw** (this one) | Controller firmware (ESP-IDF, esp-matter) and the API reference |
+| [borealis-hw](https://github.com/borealmicro/borealis-hw) | Hardware: KiCad schematics, PCBs and production files |
+| [borealis-ha](https://github.com/borealmicro/borealis-ha) | Home Assistant integration (HACS) |
+| borealis-mobile | The Borealis app for iOS and Android (private) |
 
 ## License
 
