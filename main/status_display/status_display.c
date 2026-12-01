@@ -2,7 +2,7 @@
 #include "nanoleaf_fw.h"
 #include "scene_engine.h"
 #include <math.h>
-#include <driver/gpio.h>
+#include <driver/ledc.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -20,6 +20,18 @@ static const char *TAG = "status_display";
 
 #define LED_TICK_MS 50
 #define LED_STEPS   20
+
+// The LED is driven by LEDC PWM so its brightness can be set. Duty is a
+// fraction of LED_DUTY_MAX; 15% duty is 15% of the drive current on average
+// (perceived as somewhat more than half as bright).
+#define LED_PWM_MODE    LEDC_LOW_SPEED_MODE
+#define LED_PWM_TIMER   LEDC_TIMER_0
+#define LED_PWM_CHANNEL LEDC_CHANNEL_0
+#define LED_PWM_FREQ_HZ 5000
+#define LED_PWM_RES     LEDC_TIMER_10_BIT
+#define LED_DUTY_MAX    ((1u << 10) - 1)
+#define LED_BRIGHTNESS_PCT 15
+#define LED_DUTY_ON     (LED_DUTY_MAX * LED_BRIGHTNESS_PCT / 100)
 
 #define PATTERN_FACTORY_RESET 0xAAAAAu  // every other step: 10 Hz
 #define PATTERN_MATTER_SETUP  0x00003u  // one 100 ms flash
@@ -47,7 +59,8 @@ static void led_tick(void *arg)
 {
     (void)arg;
     bool on = (current_pattern() >> s_step) & 1u;
-    gpio_set_level((gpio_num_t)s_led_gpio, on ? 1 : 0);
+    ledc_set_duty(LED_PWM_MODE, LED_PWM_CHANNEL, on ? LED_DUTY_ON : 0);
+    ledc_update_duty(LED_PWM_MODE, LED_PWM_CHANNEL);
     if (++s_step == LED_STEPS) {
         s_step = 0;
         s_cycle++;
@@ -57,14 +70,23 @@ static void led_tick(void *arg)
 void status_display_init(int led_gpio)
 {
     s_led_gpio = led_gpio;
-    gpio_config_t cfg = {
-        .pin_bit_mask = 1ULL << led_gpio,
-        .mode         = GPIO_MODE_OUTPUT,
-        .pull_up_en   = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type    = GPIO_INTR_DISABLE,
+    const ledc_timer_config_t timer_cfg = {
+        .speed_mode      = LED_PWM_MODE,
+        .duty_resolution = LED_PWM_RES,
+        .timer_num       = LED_PWM_TIMER,
+        .freq_hz         = LED_PWM_FREQ_HZ,
+        .clk_cfg         = LEDC_AUTO_CLK,
     };
-    gpio_config(&cfg);
+    ESP_ERROR_CHECK(ledc_timer_config(&timer_cfg));
+    const ledc_channel_config_t chan_cfg = {
+        .gpio_num   = led_gpio,
+        .speed_mode = LED_PWM_MODE,
+        .channel    = LED_PWM_CHANNEL,
+        .timer_sel  = LED_PWM_TIMER,
+        .duty       = 0,
+        .hpoint     = 0,
+    };
+    ESP_ERROR_CHECK(ledc_channel_config(&chan_cfg));
 
     const esp_timer_create_args_t args = { .callback = led_tick, .name = "status_led" };
     esp_timer_handle_t timer;
