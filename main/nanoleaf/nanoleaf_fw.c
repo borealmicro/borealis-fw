@@ -418,16 +418,21 @@ const nanoleaf_network_t *nanoleaf_get_network(void)
 //    their IDs), so forget them and go back to searching. One miss isn't
 //    enough: in testing the root tile skipped a reply about 28 s after every
 //    boot (and again ~30 s later) while still connected.
+//  - every minute, ping every other tile too. This is the controller's
+//    heartbeat: tiles that don't hear from it reset. The root tile already
+//    gets one every second from the check above.
 // --------------------------------------------------------------------------
 
 #define MONITOR_INTERVAL_MS  1000
 #define MONITOR_ROOT_MISSES  2
+#define MONITOR_HEARTBEAT_MS 60000
 
 static void nanoleaf_monitor_task(void *arg)
 {
     (void)arg;
     nanoleaf_network_t *network = &s_network;
-    int root_misses = 0;
+    int      root_misses    = 0;
+    uint32_t since_heartbeat = 0;
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(MONITOR_INTERVAL_MS));
@@ -440,7 +445,8 @@ static void nanoleaf_monitor_task(void *arg)
         if (network->count == 0) {
             if (discover_and_position_locked(true) == ESP_OK && network->count > 0) {
                 ESP_LOGI(TAG, "Tiles connected: %d tile(s)", network->count);
-                root_misses = 0;
+                root_misses     = 0;
+                since_heartbeat = 0;
             }
         } else {
             bool present = false;
@@ -454,6 +460,19 @@ static void nanoleaf_monitor_task(void *arg)
                 root_misses = 0;
             } else {
                 ESP_LOGD(TAG, "Root tile missed a check (%d of %d)", root_misses, MONITOR_ROOT_MISSES);
+            }
+
+            since_heartbeat += MONITOR_INTERVAL_MS;
+            if (network->count > 0 && since_heartbeat >= MONITOR_HEARTBEAT_MS) {
+                since_heartbeat = 0;
+                for (int i = 1; i < network->count; i++) {
+                    uint8_t id = network->tiles[i].short_id;
+                    bool ok = false;
+                    esp_err_t err = nanoleaf_cmd_check_presence(id, &ok);
+                    if (err != ESP_OK || !ok) {
+                        ESP_LOGW(TAG, "Tile %d not present (err: %s)", id, esp_err_to_name(err));
+                    }
+                }
             }
         }
 
