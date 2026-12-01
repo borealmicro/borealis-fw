@@ -40,14 +40,29 @@ typedef struct {
 
 /**
  * @brief Initialize UART, discover all tiles, compute spatial positions,
- *        and start the keepalive task.
+ *        and start the tile monitor, which discovers tiles plugged in later
+ *        and notices when they are unplugged. Succeeds with no tiles connected.
  */
 esp_err_t nanoleaf_init(void);
 
 /**
- * @brief Re-run tile discovery, assigning short IDs and mapping edge topology.
+ * @brief Re-run tile discovery, assigning short IDs, mapping edge topology
+ *        and computing positions. Holds the tile bus mutex throughout.
  */
 esp_err_t nanoleaf_discover_tiles(void);
+
+/**
+ * @brief Return whether discovery currently holds the tile bus, so callers
+ *        that fail to take the tile lock can skip quietly.
+ */
+bool nanoleaf_is_discovering(void);
+
+/**
+ * @brief Return a counter bumped every time the tile network changes (tiles
+ *        discovered, rediscovered or disconnected). Compare against a stored
+ *        value to know when to rebuild per-tile state.
+ */
+uint32_t nanoleaf_get_generation(void);
 
 /**
  * @brief Compute world-space x/y positions for all tiles using the adjacency graph.

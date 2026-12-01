@@ -327,7 +327,7 @@ extern "C" void app_main() {
     app_driver_button_init();
 
     if (nanoleaf_init() != ESP_OK)
-        ESP_LOGW(TAG, "Nanoleaf init failed, continuing without tile support");
+        ESP_LOGW(TAG, "Nanoleaf init failed (UART), continuing without tile support");
 
     // Wi-Fi setup over Bluetooth runs instead of Matter on this boot, then
     // restarts (see wifi_setup.h).

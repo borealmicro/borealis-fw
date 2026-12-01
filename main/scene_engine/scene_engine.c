@@ -79,6 +79,7 @@ static volatile uint32_t s_streaming_last_ms   = 0;
 static float             s_measured_fps        = 0.0f;
 static uint32_t          s_active_scene_id     = 0;
 static volatile bool     s_active_uses_audio   = false;
+static uint32_t          s_tiles_generation    = 0;  // engine task only
 
 // Power and brightness — written from any task, read from the engine task.
 // uint8_t and bool reads/writes are atomic on Xtensa/RISC-V so no mutex needed.
@@ -224,6 +225,19 @@ static void scene_engine_task(void *arg)
 
         if (s_output_suspended) continue;
 
+        // Tiles plugged in, unplugged or rediscovered: per-tile effect state
+        // no longer matches, so start the scene afresh. Without a scene,
+        // nothing else would paint new tiles the direct colour.
+        uint32_t tiles_gen = nanoleaf_get_generation();
+        if (tiles_gen != s_tiles_generation) {
+            s_tiles_generation = tiles_gen;
+            if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                scene_runtime_reset(&s_runtime_ctx);
+                xSemaphoreGive(s_active_mutex);
+            }
+            if (!s_has_active_scene) write_direct();
+        }
+
         // Snapshot active scene under mutex
         bool     has_scene = false;
         scene_t  scene_snap;
@@ -258,7 +272,8 @@ static void scene_engine_task(void *arg)
 
         // Acquire tile bus before writing hardware
         if (!nanoleaf_tile_lock()) {
-            ESP_LOGW(TAG, "Could not acquire tile mutex — skipping frame");
+            if (!nanoleaf_is_discovering())
+                ESP_LOGW(TAG, "Could not acquire tile mutex — skipping frame");
             continue;
         }
 

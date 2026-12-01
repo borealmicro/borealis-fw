@@ -14,6 +14,11 @@ static const char *TAG = "nanoleaf_fw";
 static nanoleaf_network_t s_network;
 static SemaphoreHandle_t  s_tile_mutex;
 
+// Set while discovery holds the tile bus, so others can skip it quietly.
+static volatile bool      s_discovering = false;
+// Bumped whenever the tile network changes (see nanoleaf_get_generation()).
+static volatile uint32_t  s_generation  = 0;
+
 // Physical tile properties for this installation.
 // n_edges and side_m are copied into each tile struct so future mixed networks
 // (e.g. a hexagon hub with triangle satellites) can use per-tile values.
@@ -93,7 +98,9 @@ static nanoleaf_tile_t *add_tile(nanoleaf_network_t *net, const uint8_t *long_id
 // Discovery
 // --------------------------------------------------------------------------
 
-esp_err_t nanoleaf_discover_tiles(void)
+// The discovery walk itself. The caller holds the tile mutex. `quiet` keeps
+// "no root tile" out of the log, for the monitor's repeated probes.
+static esp_err_t discover_tiles_locked(bool quiet)
 {
     nanoleaf_network_t *network = &s_network;
     memset(network, 0, sizeof(*network));
@@ -118,7 +125,7 @@ esp_err_t nanoleaf_discover_tiles(void)
     nanoleaf_edge_pin_release();
 
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "No root tile found");
+        if (!quiet) ESP_LOGW(TAG, "No root tile found");
         return err;
     }
 
@@ -210,6 +217,38 @@ esp_err_t nanoleaf_discover_tiles(void)
 
     ESP_LOGI(TAG, "Discovery complete: %d tile(s) found", network->count);
     return ESP_OK;
+}
+
+// Discover and position the tiles, then tell everyone the network changed.
+// The caller holds the tile mutex.
+static esp_err_t discover_and_position_locked(bool quiet)
+{
+    s_discovering = true;
+    esp_err_t err = discover_tiles_locked(quiet);
+    // Positioning is best-effort; effects degrade gracefully if it fails.
+    if (err == ESP_OK && nanoleaf_compute_positions() != ESP_OK)
+        ESP_LOGW(TAG, "Position computation failed; spatial effects will use fallback");
+    s_discovering = false;
+    s_generation++;
+    return err;
+}
+
+esp_err_t nanoleaf_discover_tiles(void)
+{
+    if (s_tile_mutex != NULL) xSemaphoreTake(s_tile_mutex, portMAX_DELAY);
+    esp_err_t err = discover_and_position_locked(false);
+    if (s_tile_mutex != NULL) xSemaphoreGive(s_tile_mutex);
+    return err;
+}
+
+bool nanoleaf_is_discovering(void)
+{
+    return s_discovering;
+}
+
+uint32_t nanoleaf_get_generation(void)
+{
+    return s_generation;
 }
 
 // --------------------------------------------------------------------------
@@ -366,36 +405,60 @@ const nanoleaf_network_t *nanoleaf_get_network(void)
 }
 
 // --------------------------------------------------------------------------
-// Keepalive task
+// Tile monitor
+//
+// Tiles take their power from the controller, so ones plugged in after boot
+// start fresh, without short IDs, and boot-time discovery never saw them.
+// Once a second the monitor checks the root tile, which always answers while
+// connected:
+//  - no tiles: run the root-tile probe (the start of discovery), and discover
+//    the whole layout once a tile answers;
+//  - tiles connected: check the root tile still answers. If it misses two
+//    checks in a row, the tiles were unplugged (or lost power, and with it
+//    their IDs), so forget them and go back to searching. One miss isn't
+//    enough: in testing the root tile skipped a reply about 28 s after every
+//    boot (and again ~30 s later) while still connected.
 // --------------------------------------------------------------------------
 
-static void nanoleaf_keepalive_task(void *arg)
-{
-    nanoleaf_network_t *network = (nanoleaf_network_t *)arg;
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(60000));
+#define MONITOR_INTERVAL_MS  1000
+#define MONITOR_ROOT_MISSES  2
 
-        if (!nanoleaf_tile_lock()) {
-            ESP_LOGW(TAG, "Keepalive could not acquire tile mutex");
+static void nanoleaf_monitor_task(void *arg)
+{
+    (void)arg;
+    nanoleaf_network_t *network = &s_network;
+    int root_misses = 0;
+
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(MONITOR_INTERVAL_MS));
+
+        if (xSemaphoreTake(s_tile_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            ESP_LOGW(TAG, "Tile monitor could not acquire tile mutex");
             continue;
         }
 
-        for (int i = 0; i < network->count; i++) {
-            uint8_t id = network->tiles[i].short_id;
+        if (network->count == 0) {
+            if (discover_and_position_locked(true) == ESP_OK && network->count > 0) {
+                ESP_LOGI(TAG, "Tiles connected: %d tile(s)", network->count);
+                root_misses = 0;
+            }
+        } else {
             bool present = false;
-            esp_err_t err = nanoleaf_cmd_check_presence(id, &present);
-            if (err != ESP_OK || !present) {
-                ESP_LOGW(TAG, "Tile %d not present (err: %s)", id, esp_err_to_name(err));
+            nanoleaf_cmd_check_presence(network->tiles[0].short_id, &present);
+            if (present) {
+                root_misses = 0;
+            } else if (++root_misses >= MONITOR_ROOT_MISSES) {
+                ESP_LOGW(TAG, "Root tile not responding; tiles disconnected, searching");
+                memset(network, 0, sizeof(*network));
+                s_generation++;
+                root_misses = 0;
+            } else {
+                ESP_LOGD(TAG, "Root tile missed a check (%d of %d)", root_misses, MONITOR_ROOT_MISSES);
             }
         }
 
-        nanoleaf_tile_unlock();
+        xSemaphoreGive(s_tile_mutex);
     }
-}
-
-static void nanoleaf_start_keepalive(void)
-{
-    xTaskCreate(nanoleaf_keepalive_task, "nl_keepalive", 2048, &s_network, 5, NULL);
 }
 
 // --------------------------------------------------------------------------
@@ -416,13 +479,14 @@ esp_err_t nanoleaf_init(void)
     err = nanoleaf_edge_pin_release();
     if (err != ESP_OK) return err;
 
-    err = nanoleaf_discover_tiles();
-    if (err != ESP_OK) return err;
+    // No tiles yet isn't an error: the monitor finds them when plugged in.
+    if (nanoleaf_discover_tiles() != ESP_OK)
+        ESP_LOGW(TAG, "No tiles connected; will keep looking");
 
-    // Position computation is best-effort; effects degrade gracefully if it fails.
-    if (nanoleaf_compute_positions() != ESP_OK)
-        ESP_LOGW(TAG, "Position computation failed; spatial effects will use fallback");
-
-    nanoleaf_start_keepalive();
+    // Discovery runs on this task's stack too.
+    if (xTaskCreate(nanoleaf_monitor_task, "nl_monitor", 3072, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Failed to start the tile monitor");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }

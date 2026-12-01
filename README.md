@@ -117,7 +117,7 @@ borealis-fw/
 
 **CMake errors after config change** — Run `idf.py fullclean` then rebuild.
 
-**Tile not detected at boot** — Check that your USB-C power adapter is capable of the 20V PD profile and that the controller is properly inserted into a tile. The discovery log will show which root tile edge faces the controller.
+**Tiles not detected** — Check that your USB-C power adapter is capable of the 20V PD profile and that the controller is properly inserted into a tile. The controller doesn't need a restart: it checks for the root tile (the one it plugs into) every second, so it finds tiles within about a second of them being plugged in and notices within about 2 s when they're unplugged. The discovery log will show which root tile edge faces the controller.
 
 ## Resources
 
