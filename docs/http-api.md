@@ -140,7 +140,8 @@ Returns full light state including the current direct colour.
     { "lux": 1000.0, "brightness": 255 }
   ],
   "lux": 87.5,
-  "mic_active": false
+  "mic_active": false,
+  "mic_low_memory": false
 }
 ```
 
@@ -155,6 +156,8 @@ Returns full light state including the current direct colour.
 `lux` is the current ambient light reading and is omitted entirely if the device has no lux sensor (or it failed to initialize).
 
 `mic_active` is `true` while the microphone is capturing. It only runs while an audio-reactive scene is active and the lights are on.
+
+`mic_low_memory` is `true` when an audio-reactive scene should be running the mic but the controller doesn't have enough free memory to run it and still leave the network what it needs. The scene shows its quiet state until there is room again; the controller retries every 5 s.
 
 ---
 
@@ -483,6 +486,7 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 ```json
 {
   "mic_active": true,
+  "mic_low_memory": false,
   "ready": true,
   "silent": false,
   "level": 0.62,
@@ -504,6 +508,7 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 | Field | Description |
 |-------|-------------|
 | `mic_active` | Mic is capturing (an audio-reactive scene is active and the lights are on) |
+| `mic_low_memory` | An audio scene wants the mic, but there isn't enough free memory to run it without starving the network; retried every 5 s |
 | `ready` | Past the ~1 s settling time after the mic starts; values are zero before that |
 | `silent` | Room is below the silence threshold; audio effects idle |
 | `level` | Overall loudness, auto-gain normalized to 0–1 against recent quiet and loud levels |
@@ -541,6 +546,8 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
   "ip": "192.168.0.125",
   "uptime_sec": 3612,
   "free_heap": 142320,
+  "min_free_heap": 98544,
+  "largest_free_block": 65536,
   "wifi_rssi": -58,
   "tile_count": 3,
   "active_scene_id": 4,
@@ -552,6 +559,8 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
   ]
 }
 ```
+
+`free_heap` is the free heap in bytes, `min_free_heap` the lowest it has been since boot, and `largest_free_block` the largest single allocation that would succeed now. Audio scenes need about 24 KB, about 14 KB of it in one block, and 20 KB left over for the network.
 
 | Tile field | Description |
 |------------|-------------|

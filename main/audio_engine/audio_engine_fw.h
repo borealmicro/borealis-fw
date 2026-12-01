@@ -45,10 +45,12 @@ esp_err_t audio_engine_init(void);
 /**
  * @brief Enable or disable the microphone.
  *
- * Enabling starts the audio task (~15 KB of heap in total while running);
+ * Enabling starts the audio task (~24 KB of heap in total while running);
  * disabling makes it release the mic and its memory and exit. Only that
  * task touches the I2S channel. Safe to call from any task. If there isn't
- * enough memory to start, the mic stays off and a warning is logged.
+ * enough heap to run the mic and still leave the network its reserve, the
+ * mic stays off, audio_engine_is_low_memory() reports it and the task keeps
+ * retrying.
  *
  * Intended to be driven by scene_engine activate/deactivate based on
  * whether the active scene's engine_type consumes audio, so the mic is
@@ -58,6 +60,20 @@ void audio_engine_set_enabled(bool enabled);
 
 /** @brief Return whether the mic is currently initialized and reading successfully. */
 bool audio_engine_is_present(void);
+
+/**
+ * @brief Return whether the mic is enabled but not running because the heap
+ * is too low to start it (or got too low while it ran) without starving the
+ * network. The audio task retries every few seconds until there is room.
+ */
+bool audio_engine_is_low_memory(void);
+
+/**
+ * @brief Allow the mic to start: Wi-Fi is up and the BLE stack released.
+ * Until then (or for at most a minute after boot) an audio scene restored at
+ * boot waits, so the mic doesn't take the heap Wi-Fi needs to connect.
+ */
+void audio_engine_set_boot_ready(void);
 
 /** @brief Copy out the latest analysis results. Safe from any task. */
 void audio_engine_get_snapshot(audio_snapshot_t *out);

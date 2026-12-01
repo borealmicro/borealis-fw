@@ -12,6 +12,8 @@ static i2s_chan_handle_t s_rx_chan = NULL;
 esp_err_t audio_engine_hw_init(void)
 {
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num  = AUDIO_ENGINE_HW_DMA_DESC_NUM;
+    chan_cfg.dma_frame_num = AUDIO_ENGINE_HW_DMA_FRAME_NUM;
     esp_err_t err = i2s_new_channel(&chan_cfg, NULL, &s_rx_chan);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_new_channel failed: %s", esp_err_to_name(err));

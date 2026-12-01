@@ -8,6 +8,12 @@
 extern "C" {
 #endif
 
+// I2S DMA ring: 4 x 256 frames of 32 bits (one 16 ms analysis hop each, 64 ms
+// in all). The driver default (6 x 240) costs ~1.7 KB more heap for no gain.
+#define AUDIO_ENGINE_HW_DMA_DESC_NUM   4
+#define AUDIO_ENGINE_HW_DMA_FRAME_NUM  256
+#define AUDIO_ENGINE_HW_DMA_BYTES      (AUDIO_ENGINE_HW_DMA_DESC_NUM * AUDIO_ENGINE_HW_DMA_FRAME_NUM * 4)
+
 /**
  * @brief Bring up the I2S RX channel for the SPH0645LM4H microphone.
  *

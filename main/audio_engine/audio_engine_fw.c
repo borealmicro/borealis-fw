@@ -1,6 +1,8 @@
 #include "audio_engine_fw.h"
 #include "audio_engine_hw.h"
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -18,6 +20,25 @@ static const char *TAG = "audio_engine";
 #define TASK_PRIORITY       4
 #define TASK_STACK          4096
 
+// Heap the rest of the firmware needs to keep working: Wi-Fi RX/TX buffers,
+// lwIP, the web server and Matter all allocate as they go. Starting the mic
+// with too little left starved the network (the REST API stopped answering
+// while the panels kept dancing), so the mic only starts when this much
+// would still be free afterwards...
+#define HEAP_RESERVE_START  (20 * 1024)
+// ...and lets go of its memory if free heap falls below this while it runs.
+// The gap between the two keeps it from stopping and starting in a loop.
+#define HEAP_RESERVE_RUN    (10 * 1024)
+// The I2S channel and descriptors on top of the DMA buffers themselves.
+#define MIC_DRIVER_OVERHEAD 1024
+// How often to retry while there isn't enough heap.
+#define LOW_MEMORY_RETRY_MS 5000
+// At boot, Wi-Fi connecting and the BLE stack still being loaded leave too
+// little heap for the mic, so it waits for audio_engine_set_boot_ready()
+// (Wi-Fi up, BLE released). If that never comes — no Wi-Fi at boot, say —
+// it starts after this long anyway, still subject to the heap reserve.
+#define BOOT_HOLD_MAX_MS    60000
+
 // -------------------------------------------------------------------------
 // State
 // -------------------------------------------------------------------------
@@ -32,6 +53,8 @@ static volatile bool s_enabled      = false; // requested state, settable from a
 static bool          s_task_running = false; // guarded by s_task_lock
 static portMUX_TYPE  s_task_lock    = portMUX_INITIALIZER_UNLOCKED;
 static bool          s_hw_active    = false; // actual state, owned by the audio task only
+static volatile bool s_low_memory   = false; // enabled, but too little heap to run the mic
+static volatile bool s_boot_ready   = false; // set once boot no longer needs the heap
 
 // Analyser state and capture buffer (~8.5 KB). Audio task only.
 typedef struct {
@@ -99,6 +122,49 @@ static void publish_inactive(void)
 // Task
 // -------------------------------------------------------------------------
 
+// Release the I2S channel and the analyser's memory.
+static void mic_stop(void)
+{
+    audio_engine_hw_deinit();
+    free(s_work);
+    s_work = NULL;
+    s_hw_active = false;
+    publish_inactive();
+}
+
+// Sleep up to `ms`, returning early if the mic is disabled meanwhile so a
+// scene change isn't held up by a retry wait.
+static void wait_while_enabled(uint32_t ms)
+{
+    for (uint32_t waited = 0; waited < ms && s_enabled; waited += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+// Whether there's room for the mic and still HEAP_RESERVE_START to spare.
+// The analyser is one allocation, so it also needs a large enough free block;
+// after days of uptime the heap can have plenty free but only in pieces.
+static bool heap_allows_start(size_t *free_out, size_t *largest_out)
+{
+    size_t need    = sizeof(*s_work) + AUDIO_ENGINE_HW_DMA_BYTES + MIC_DRIVER_OVERHEAD;
+    size_t free_b  = esp_get_free_heap_size();
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    *free_out    = free_b;
+    *largest_out = largest;
+    return free_b >= need + HEAP_RESERVE_START && largest >= sizeof(*s_work);
+}
+
+static void enter_low_memory(const char *why, size_t free_b, size_t largest)
+{
+    if (!s_low_memory) {
+        ESP_LOGW(TAG, "%s: %u bytes free, largest block %u; mic needs %u + %u reserve "
+                 "— retrying every %d s", why, (unsigned)free_b, (unsigned)largest,
+                 (unsigned)(sizeof(*s_work) + AUDIO_ENGINE_HW_DMA_BYTES + MIC_DRIVER_OVERHEAD),
+                 HEAP_RESERVE_START, LOW_MEMORY_RETRY_MS / 1000);
+    }
+    s_low_memory = true;
+}
+
 static void audio_engine_task(void *arg)
 {
     (void)arg;
@@ -106,13 +172,10 @@ static void audio_engine_task(void *arg)
     for (;;) {
         if (!s_enabled) {
             if (s_hw_active) {
-                audio_engine_hw_deinit();
-                free(s_work);
-                s_work = NULL;
-                s_hw_active = false;
-                publish_inactive();
+                mic_stop();
                 ESP_LOGI(TAG, "Mic disabled");
             }
+            s_low_memory = false;
             // Exit unless re-enabled meanwhile. Deciding under the lock means
             // audio_engine_set_enabled() either sees this task still running
             // (and we pick the request up here) or sees it gone and starts a
@@ -126,11 +189,24 @@ static void audio_engine_task(void *arg)
         }
 
         if (!s_hw_active) {
+            if (!s_boot_ready && esp_timer_get_time() < (int64_t)BOOT_HOLD_MAX_MS * 1000) {
+                static bool logged = false;
+                if (!logged) ESP_LOGI(TAG, "mic waits for Wi-Fi and BLE release before starting");
+                logged = true;
+                wait_while_enabled(250);
+                continue;
+            }
+            size_t free_b, largest;
+            if (!heap_allows_start(&free_b, &largest)) {
+                enter_low_memory("not enough heap to start the mic", free_b, largest);
+                wait_while_enabled(LOW_MEMORY_RETRY_MS);
+                continue;
+            }
             s_work = malloc(sizeof(*s_work));
             if (s_work == NULL) {
-                ESP_LOGW(TAG, "no memory for audio analysis (%u bytes) — retrying",
-                         (unsigned)sizeof(*s_work));
-                vTaskDelay(pdMS_TO_TICKS(1000));
+                enter_low_memory("analyser allocation failed", esp_get_free_heap_size(),
+                                 heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                wait_while_enabled(LOW_MEMORY_RETRY_MS);
                 continue;
             }
             esp_err_t err = audio_engine_hw_init();
@@ -138,13 +214,25 @@ static void audio_engine_task(void *arg)
                 ESP_LOGW(TAG, "mic init failed: %s — retrying", esp_err_to_name(err));
                 free(s_work);
                 s_work = NULL;
-                vTaskDelay(pdMS_TO_TICKS(500));
+                wait_while_enabled(500);
                 continue;
             }
             audio_analysis_init(&s_work->analysis);   // analysis skips the mic's settling time
             s_analysis_us_avg = 0.0f;
             s_hw_active = true;
-            ESP_LOGI(TAG, "Mic enabled");
+            if (s_low_memory) ESP_LOGI(TAG, "enough heap again");
+            s_low_memory = false;
+            ESP_LOGI(TAG, "Mic enabled (%u bytes heap free)", (unsigned)esp_get_free_heap_size());
+        }
+
+        // Give the memory back before the network runs out (see HEAP_RESERVE_RUN).
+        size_t free_b = esp_get_free_heap_size();
+        if (free_b < HEAP_RESERVE_RUN) {
+            mic_stop();
+            enter_low_memory("heap running low, mic stopped", free_b,
+                             heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            wait_while_enabled(LOW_MEMORY_RETRY_MS);
+            continue;
         }
 
         esp_err_t err = audio_engine_hw_read(s_work->block, AUDIO_ANALYSIS_HOP, 200);
@@ -193,6 +281,17 @@ void audio_engine_set_enabled(bool enabled)
 bool audio_engine_is_present(void)
 {
     return s_hw_active;
+}
+
+void audio_engine_set_boot_ready(void)
+{
+    if (!s_boot_ready) ESP_LOGI(TAG, "boot finished; mic may start");
+    s_boot_ready = true;
+}
+
+bool audio_engine_is_low_memory(void)
+{
+    return s_low_memory;
 }
 
 void audio_engine_get_snapshot(audio_snapshot_t *out)

@@ -8,6 +8,8 @@
 
 #include <app/server/CommissioningWindowManager.h>
 #include <app/server/Server.h>
+#include <platform/CHIPDeviceLayer.h>
+#include <platform/internal/BLEManager.h>
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <esp_wifi.h>
@@ -79,6 +81,63 @@ static void matter_setup_begin_if_factory_new(void) {
 }
 
 // --------------------------------------------------------------------------
+// Releasing Bluetooth once nothing can use it
+//
+// CONFIG_USE_BLE_ONLY_FOR_COMMISSIONING frees the BLE stack (~30 KB of heap)
+// only once the light has a Matter fabric. A light set up from the Borealis
+// app is on Wi-Fi with no fabric, so it kept BLE for good, leaving too little
+// heap for audio scenes (the mic stayed off and the panels stayed dim) or,
+// when the mic did start, for the network (the REST API stopped answering).
+//
+// Once the light is on Wi-Fi it doesn't need BLE to be paired: it advertises
+// its commissioning window on the network (_matterc._udp), and the setup QR
+// code in the README lists both BLE and on-network discovery. So BLE is
+// released as soon as Wi-Fi is up. A factory-new light being commissioned
+// over BLE also joins Wi-Fi part-way through, so wait until no fail-safe is
+// armed and no BLE connection is open, for a while, before releasing it;
+// once commissioning finishes it has a fabric and esp-matter frees BLE.
+// --------------------------------------------------------------------------
+
+static uint8_t s_ble_idle_checks = 0;
+static bool    s_ble_check_running = false;
+
+static void ble_release_check(chip::System::Layer *, void *) {
+    chip::Server &server = chip::Server::GetInstance();
+    bool busy = server.GetFailSafeContext().IsFailSafeArmed() ||
+                chip::DeviceLayer::ConnectivityMgr().NumBLEConnections() > 0;
+    s_ble_idle_checks = busy ? 0 : s_ble_idle_checks + 1;
+    if (s_ble_idle_checks < MATTER_SETUP_IDLE_CHECKS) {
+        chip::DeviceLayer::SystemLayer().StartTimer(chip::System::Clock::Seconds32(MATTER_SETUP_CHECK_S),
+                                                    ble_release_check, nullptr);
+        return;
+    }
+    s_ble_check_running = false;
+    // With a fabric, esp-matter has already released it.
+    if (server.GetFabricTable().FabricCount() == 0 &&
+        chip::DeviceLayer::ConnectivityMgr().IsWiFiStationProvisioned()) {
+        ESP_LOGI(TAG, "On Wi-Fi with no fabric; releasing BLE (pairing continues over Wi-Fi)");
+        chip::DeviceLayer::Internal::BLEMgr().Shutdown(); // idempotent
+    }
+}
+
+// The mic holds off at boot until Wi-Fi is up and BLE is gone (see
+// audio_engine_set_boot_ready()).
+static bool s_ip_up    = false;
+static bool s_ble_gone = false;
+
+static void boot_ready_check(void) {
+    if (s_ip_up && s_ble_gone) audio_engine_set_boot_ready();
+}
+
+static void ble_release_when_idle(void) {
+    if (s_ble_check_running) return;
+    s_ble_check_running = true;
+    s_ble_idle_checks = 0;
+    chip::DeviceLayer::SystemLayer().StartTimer(chip::System::Clock::Seconds32(MATTER_SETUP_CHECK_S),
+                                                ble_release_check, nullptr);
+}
+
+// --------------------------------------------------------------------------
 // Wi-Fi state for the status LED
 // --------------------------------------------------------------------------
 
@@ -104,6 +163,9 @@ static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg) {
     case chip::DeviceLayer::DeviceEventType::kInterfaceIpAddressChanged:
         ESP_LOGI(TAG, "Interface IP Address changed");
         borealis_ctrl_start();
+        s_ip_up = true;
+        boot_ready_check();
+        ble_release_when_idle();
         break;
 
     case chip::DeviceLayer::DeviceEventType::kCommissioningComplete:
@@ -171,6 +233,8 @@ static void app_event_cb(const ChipDeviceEvent *event, intptr_t arg) {
 
     case chip::DeviceLayer::DeviceEventType::kBLEDeinitialized:
         ESP_LOGI(TAG, "BLE deinitialized and memory reclaimed");
+        s_ble_gone = true;
+        boot_ready_check();
         break;
 
     default:

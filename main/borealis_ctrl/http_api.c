@@ -8,6 +8,7 @@
 #include "auto_brightness.h"
 #include "lux_sensor_fw.h"
 #include "audio_engine_fw.h"
+#include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_system.h>
@@ -571,6 +572,12 @@ static esp_err_t handler_diagnostics(httpd_req_t *req)
     cJSON_AddStringToObject(root, "ip",               ip);
     cJSON_AddNumberToObject(root, "uptime_sec",       (double)(esp_timer_get_time() / 1000000));
     cJSON_AddNumberToObject(root, "free_heap",        (double)esp_get_free_heap_size());
+    // Lowest free heap since boot, and the largest single allocation that
+    // would succeed now. A falling free_heap over days, or a largest block
+    // far below it (fragmentation), is what stops audio scenes starting.
+    cJSON_AddNumberToObject(root, "min_free_heap",    (double)esp_get_minimum_free_heap_size());
+    cJSON_AddNumberToObject(root, "largest_free_block",
+                            (double)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(root, "wifi_rssi",        (double)ap.rssi);
     cJSON_AddNumberToObject(root, "tile_count",       (double)net->count);
     cJSON_AddNumberToObject(root, "active_scene_id",  (double)scene_engine_get_active_id());
@@ -606,6 +613,7 @@ static esp_err_t handler_get_audio(httpd_req_t *req)
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddBoolToObject  (root, "mic_active", audio_engine_is_present());
+    cJSON_AddBoolToObject  (root, "mic_low_memory", audio_engine_is_low_memory());
     cJSON_AddBoolToObject  (root, "ready",      au.active);
     cJSON_AddBoolToObject  (root, "silent",     au.silent);
     cJSON_AddNumberToObject(root, "level",      (double)au.level);
@@ -723,6 +731,7 @@ static esp_err_t send_lights_state(httpd_req_t *req)
         cJSON_AddNumberToObject(root, "lux", (double)lux_sensor_get_lux());
     }
     cJSON_AddBoolToObject  (root, "mic_active", audio_engine_is_present());
+    cJSON_AddBoolToObject  (root, "mic_low_memory", audio_engine_is_low_memory());
     esp_err_t err = send_json(req, root, 200);
     cJSON_Delete(root);
     return err;

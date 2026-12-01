@@ -5,7 +5,7 @@ How microphone audio becomes the levels and beats that drive audio-reactive scen
 - **Code:** `main/audio_engine` (mic capture, task lifecycle, snapshot) and `main/audio_analysis` (all signal processing)
 - **Mic:** SPH0645 on I2S, 16 kHz, left slot, 18 significant bits
 - **Output:** `audio_snapshot_t` (`audio_engine_fw.h`), also exposed as `GET /api/v1/audio` ([HTTP API](http-api.md#audio))
-- **Cost:** ~1 ms per 16 ms of audio (~6% CPU on the ESP32-C3) while music plays, ~0.9 ms in silence; ~27 KB of heap while the mic runs, none otherwise
+- **Cost:** ~1 ms per 16 ms of audio (~6% CPU on the ESP32-C3) while music plays, ~0.9 ms in silence; ~24 KB of heap while the mic runs, none otherwise
 - **Tuning:** see [Tuning and verification](#tuning-and-verification)
 
 Constant names below are the tunables at the top of `audio_analysis.c`, where each one also has a comment explaining its value. Keep this page in sync when they change.
@@ -29,6 +29,8 @@ mic ─► capture ─► pre-processing ─► levels (AGC) ──────�
 |------|-----|
 | The mic runs only while an audio-reactive scene is active **and** the lights are on | Privacy, and no CPU or RAM spent otherwise. `scene_engine.c` calls `audio_engine_set_enabled()` on every scene, colour and power change. |
 | The audio task and its memory are created when the mic turns on and freed when it turns off | During Matter BLE commissioning only ~11–16 KB of heap is free. An always-on 4 KB task stack was enough to make pairing fail (`PacketBuffer: pool EMPTY`). After pairing, ~84 KB is free. |
+| The mic only starts when, after its ~24 KB, at least 20 KB of heap stays free (`HEAP_RESERVE_START` in `audio_engine_fw.c`), and the ~14 KB analyser fits in one block. It stops again if free heap falls below 10 KB (`HEAP_RESERVE_RUN`). Otherwise it retries every 5 s and the API reports `mic_low_memory` | Starting the mic with too little heap left starved Wi-Fi and lwIP: the REST API stopped answering while the panels kept reacting. And with too little heap for the analyser, it used to fail silently and leave audio scenes dark. |
+| At boot the mic waits until Wi-Fi is up and the BLE stack has been released (`audio_engine_set_boot_ready()`, called from `app_main.cpp`), or 60 s at most (`BOOT_HOLD_MAX_MS`) | A light set up from the Borealis app (no Matter fabric) used to keep BLE loaded for good, leaving ~32 KB free. It now releases BLE once on Wi-Fi, which brings free heap to ~80 KB with the mic running. A scene restored at boot started the mic before that, and Wi-Fi connected with ~2 KB free. |
 | The first 1 s after the mic starts is ignored (`WARMUP_S`) | The SPH0645 outputs a large transient and settles its DC offset for several hundred ms after power-up. |
 
 The I2S slot mask is set to left explicitly (`audio_engine_hw.c`). On the ESP32-C3/C6, ESP-IDF's mono default captures both slots, which doubles the sample count and interleaves silence.

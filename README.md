@@ -71,9 +71,11 @@ Press `Ctrl+]` to exit the monitor. On macOS the port is typically `/dev/cu.usbm
 
 On first boot the device enters commissioning mode. Scan the QR code below with your Home app to pair it. The device advertises as a Matter Extended Color Light and is compatible with Apple Home, Google Home, and Amazon Alexa.
 
-![Matter commissioning QR code](https://raw.githubusercontent.com/espressif/esp-matter/main/docs/_static/matter_qrcode_20202021_3840.png)
+![Matter commissioning QR code](docs/matter-qrcode.png)
 
 **Manual pairing code:** `3497-011-2332`
+
+The QR code (`MT:Y.K90GSY00KA0648G00`) lists both Bluetooth and on-network discovery. A controller that isn't on Wi-Fi yet pairs over Bluetooth. One already on Wi-Fi (set up from the Borealis app) pairs over Wi-Fi: it turns Bluetooth off as soon as it connects, to free the memory audio scenes need, and keeps advertising its commissioning window on the network.
 
 To set it up from the Borealis app instead (Wi-Fi over Bluetooth, no Matter controller needed), double-click the user button while it's waiting to be commissioned.
 
