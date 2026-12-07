@@ -730,6 +730,10 @@ static esp_err_t send_lights_state(httpd_req_t *req)
     if (lux_sensor_is_present()) {
         cJSON_AddNumberToObject(root, "lux", (double)lux_sensor_get_lux());
     }
+    cJSON *realtime = cJSON_AddObjectToObject(root, "realtime");
+    bool streaming = scene_engine_realtime_active();
+    cJSON_AddBoolToObject(realtime, "active", streaming);
+    if (streaming) cJSON_AddStringToObject(realtime, "source", "ddp");
     cJSON_AddBoolToObject  (root, "mic_active", audio_engine_is_present());
     cJSON_AddBoolToObject  (root, "mic_low_memory", audio_engine_is_low_memory());
     esp_err_t err = send_json(req, root, 200);
@@ -849,6 +853,40 @@ static esp_err_t handler_set_auto_brightness_curve(httpd_req_t *req)
         return send_error(req, 400, "'points' must have ascending lux values");
     }
     return send_lights_state(req);
+}
+
+// -------------------------------------------------------------------------
+// GET /api/v1/layout — the panels in streamed (DDP) pixel order
+// -------------------------------------------------------------------------
+
+static esp_err_t handler_get_layout(httpd_req_t *req)
+{
+    uint8_t order[NANOLEAF_MAX_TILES];
+    size_t n = scene_engine_pixel_order(order, NANOLEAF_MAX_TILES);
+    const nanoleaf_network_t *net = nanoleaf_get_network();
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON *pixels = cJSON_AddArrayToObject(root, "pixels");
+    for (size_t i = 0; i < n; i++) {
+        const nanoleaf_tile_t *t = NULL;
+        for (int j = 0; j < net->count; j++) {
+            if (net->tiles[j].short_id == order[i]) { t = &net->tiles[j]; break; }
+        }
+        if (t == NULL) continue; // rediscovered meanwhile
+        cJSON *px = cJSON_CreateObject();
+        cJSON_AddNumberToObject(px, "index",    (double)i);
+        cJSON_AddNumberToObject(px, "short_id", (double)t->short_id);
+        cJSON_AddNumberToObject(px, "n_edges",  (double)t->n_edges);
+        if (t->positioned) {
+            cJSON_AddNumberToObject(px, "x",        tidy(t->x));
+            cJSON_AddNumberToObject(px, "y",        tidy(t->y));
+            cJSON_AddNumberToObject(px, "rotation", (double)t->rotation);
+        }
+        cJSON_AddItemToArray(pixels, px);
+    }
+    esp_err_t err = send_json(req, root, 200);
+    cJSON_Delete(root);
+    return err;
 }
 
 // -------------------------------------------------------------------------
@@ -1067,6 +1105,11 @@ esp_err_t borealis_http_start(void)
             .uri     = "/api/v1/firmware",
             .method  = HTTP_POST,
             .handler = handler_firmware_update,
+        },
+        {
+            .uri     = "/api/v1/layout",
+            .method  = HTTP_GET,
+            .handler = handler_get_layout,
         },
     };
 

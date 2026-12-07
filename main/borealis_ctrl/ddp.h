@@ -7,11 +7,11 @@ extern "C" {
 #endif
 
 /**
- * @brief Create the UDP socket and start the receive task.
+ * @brief Start the DDP receiver on UDP port 4048 (see docs/ddp.md).
  *
  * Called once by borealis_ctrl_start(). The task runs indefinitely.
  */
-esp_err_t borealis_udp_start(void);
+esp_err_t ddp_start(void);
 
 #ifdef __cplusplus
 }

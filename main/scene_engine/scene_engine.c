@@ -15,6 +15,7 @@
 #include <esp_timer.h>
 #include <nvs.h>
 #include <string.h>
+#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -71,10 +72,8 @@ static bool              s_has_active_scene    = false;
 static scene_runtime_ctx_t s_runtime_ctx;
 static SemaphoreHandle_t s_active_mutex;
 
-static volatile bool     s_streaming           = false;
 // Set while the status display shows setup progress on the tiles.
 static volatile bool     s_output_suspended    = false;
-static volatile uint32_t s_streaming_last_ms   = 0;
 
 static float             s_measured_fps        = 0.0f;
 static uint32_t          s_active_scene_id     = 0;
@@ -145,6 +144,36 @@ static void schedule_save(void)
     esp_timer_start_once(s_save_timer, STATE_SAVE_DELAY_US);
 }
 
+// -------------------------------------------------------------------------
+// Realtime mode state (see scene_engine.h)
+//
+// Written by the DDP task and by whoever changes the scene or colour, read by
+// the engine task. Transitions happen under s_rt_lock.
+// -------------------------------------------------------------------------
+
+static portMUX_TYPE      s_rt_lock = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool     s_realtime        = false; // showing a stream
+static volatile bool     s_rt_blocked      = false; // taken back by a person; ignore the stream until it pauses
+static volatile uint32_t s_rt_last_ms      = 0;     // last stream data
+static uint8_t           s_rt_pending[NANOLEAF_MAX_TILES * 3]; // newest frame, under s_rt_lock
+static size_t            s_rt_pending_pixels = 0;
+static bool              s_rt_has_pending  = false;
+// Engine task only:
+static uint8_t           s_rt_shown[NANOLEAF_MAX_TILES * 3]; // frame on the tiles
+static size_t            s_rt_shown_pixels = 0;
+static uint8_t           s_rt_map[NANOLEAF_MAX_TILES];      // pixel -> short ID
+static size_t            s_rt_map_count    = 0;
+static bool              s_rt_dirty        = false; // s_rt_shown not yet on the tiles
+static int               s_rt_last_bri     = -1;
+// Set by any task, cleared by the engine task:
+static volatile bool     s_rt_redraw       = false; // rebuild the map and rewrite every tile
+static volatile bool     s_rt_new_stream   = false; // don't show the last stream's frame
+
+static inline uint32_t clock_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 #define ENGINE_TASK_STACK     4096
 #define ENGINE_TASK_PRIORITY     7
 #define ENGINE_FPS           SCENE_ENGINE_FPS_DEFAULT
@@ -154,7 +183,7 @@ static void schedule_save(void)
 // are on. Call after any change to the active scene or power state.
 static void update_mic(void)
 {
-    audio_engine_set_enabled(s_power && s_has_active_scene && s_active_uses_audio);
+    audio_engine_set_enabled(s_power && s_has_active_scene && s_active_uses_audio && !s_realtime);
 }
 
 // Defined here (before first use) rather than near scene_write_tile so that
@@ -169,11 +198,125 @@ static inline uint8_t apply_global(uint8_t brightness)
 // engine task isn't drawing a scene, since then nothing else refreshes them.
 static void write_direct(void)
 {
-    if (s_output_suspended) return;
+    if (s_output_suspended || s_realtime) return;
     if (nanoleaf_tile_lock()) {
         nanoleaf_set_all(s_direct_r, s_direct_g, s_direct_b, 0, apply_global(255));
         nanoleaf_tile_unlock();
     }
+}
+
+// -------------------------------------------------------------------------
+// Realtime mode
+// -------------------------------------------------------------------------
+
+// Milliseconds since the last stream data. Signed: another task may have
+// stamped s_rt_last_ms after the caller read the clock.
+static inline int32_t rt_idle_ms(uint32_t now)
+{
+    return (int32_t)(now - s_rt_last_ms);
+}
+
+// Leave realtime mode. `blocked`: a person changed the scene or colour, so
+// ignore the stream until it pauses. `only_if_idle`: only if the stream has
+// paused (checked under the lock, so a packet arriving meanwhile wins).
+// Returns whether a stream was showing.
+static bool realtime_stop_ex(bool blocked, bool only_if_idle)
+{
+    taskENTER_CRITICAL(&s_rt_lock);
+    if (only_if_idle && rt_idle_ms(clock_ms()) <= SCENE_REALTIME_TIMEOUT_MS) {
+        taskEXIT_CRITICAL(&s_rt_lock);
+        return false;
+    }
+    bool was = s_realtime;
+    s_realtime = false;
+    s_rt_has_pending = false;
+    if (!blocked)  s_rt_blocked = false;
+    else if (was)  s_rt_blocked = true; // already blocked stays blocked
+    taskEXIT_CRITICAL(&s_rt_lock);
+
+    if (was) {
+        ESP_LOGI(TAG, "Realtime ended%s", blocked ? " (taken over)" : "");
+        update_mic();
+        // With a scene, the engine task draws it on its next frame.
+        if (!blocked && !s_has_active_scene) write_direct();
+    }
+    return was;
+}
+
+static bool realtime_stop(bool blocked)
+{
+    return realtime_stop_ex(blocked, false);
+}
+
+// Record stream activity; enter realtime mode unless a person took over.
+static void realtime_touch(const uint8_t *rgb, size_t pixels)
+{
+    uint32_t now = clock_ms();
+    bool entered = false;
+
+    taskENTER_CRITICAL(&s_rt_lock);
+    if (s_rt_blocked && rt_idle_ms(now) > SCENE_REALTIME_TIMEOUT_MS) s_rt_blocked = false;
+    s_rt_last_ms = now;
+    if (!s_rt_blocked) {
+        if (!s_realtime) {
+            s_realtime  = true;
+            s_rt_redraw = true; // the tiles show something else: rewrite them all
+            s_rt_new_stream = true;
+            entered = true;
+        }
+        if (rgb != NULL) {
+            if (pixels > NANOLEAF_MAX_TILES) pixels = NANOLEAF_MAX_TILES;
+            memcpy(s_rt_pending, rgb, pixels * 3);
+            s_rt_pending_pixels = pixels;
+            s_rt_has_pending = true;
+        }
+    }
+    taskEXIT_CRITICAL(&s_rt_lock);
+
+    if (entered) {
+        ESP_LOGI(TAG, "Realtime started");
+        update_mic();
+    }
+}
+
+// Engine task: show the newest streamed frame. Only tiles whose colour or
+// brightness changed are written; the serial bus is the bottleneck.
+static void draw_realtime(void)
+{
+    bool fresh = false;
+    taskENTER_CRITICAL(&s_rt_lock);
+    if (s_rt_has_pending) {
+        memcpy(s_rt_shown, s_rt_pending, s_rt_pending_pixels * 3);
+        s_rt_shown_pixels = s_rt_pending_pixels;
+        s_rt_has_pending = false;
+        fresh = true;
+    }
+    bool new_stream = s_rt_new_stream;
+    s_rt_new_stream = false;
+    taskEXIT_CRITICAL(&s_rt_lock);
+    if (new_stream && !fresh) s_rt_shown_pixels = 0;
+    if (fresh) s_rt_dirty = true;
+
+    int bri = apply_global(255);
+    if (!s_rt_dirty && !s_rt_redraw && bri == s_rt_last_bri) return;
+
+    if (!nanoleaf_tile_lock()) return; // try again next frame
+    bool redraw = s_rt_redraw;
+    if (redraw) s_rt_map_count = scene_engine_pixel_order(s_rt_map, NANOLEAF_MAX_TILES);
+    for (size_t i = 0; i < s_rt_map_count; i++) {
+        uint8_t r = 0, g = 0, b = 0; // pixels the sender doesn't fill are black
+        if (i < s_rt_shown_pixels) {
+            r = s_rt_shown[i * 3];
+            g = s_rt_shown[i * 3 + 1];
+            b = s_rt_shown[i * 3 + 2];
+        }
+        if (redraw) nanoleaf_set_tile(s_rt_map[i], r, g, b, (uint8_t)bri);
+        else        nanoleaf_update_tile(s_rt_map[i], r, g, b, (uint8_t)bri);
+    }
+    nanoleaf_tile_unlock();
+    if (redraw) s_rt_redraw = false;
+    s_rt_dirty    = false;
+    s_rt_last_bri = bri;
 }
 
 // -------------------------------------------------------------------------
@@ -212,15 +355,9 @@ static void scene_engine_task(void *arg)
         }
         last_frame_ms = now_ms;
 
-        // Check streaming watchdog
-        if (s_streaming) {
-            if (now_ms - s_streaming_last_ms > SCENE_STREAM_TIMEOUT_MS) {
-                s_streaming = false;
-                ESP_LOGI(TAG, "Streaming timeout — scene engine resuming");
-                if (!s_has_active_scene) write_direct(); // nothing else replaces the streamed frame
-            } else {
-                continue; // yield tile bus to UDP streaming
-            }
+        // Realtime mode ends once the stream pauses.
+        if ((s_realtime || s_rt_blocked) && rt_idle_ms(now_ms) > SCENE_REALTIME_TIMEOUT_MS) {
+            realtime_stop_ex(false, true);
         }
 
         if (s_output_suspended) continue;
@@ -231,11 +368,17 @@ static void scene_engine_task(void *arg)
         uint32_t tiles_gen = nanoleaf_get_generation();
         if (tiles_gen != s_tiles_generation) {
             s_tiles_generation = tiles_gen;
+            s_rt_redraw = true;
             if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                 scene_runtime_reset(&s_runtime_ctx);
                 xSemaphoreGive(s_active_mutex);
             }
             if (!s_has_active_scene) write_direct();
+        }
+
+        if (s_realtime) {
+            draw_realtime();
+            continue;
         }
 
         // Snapshot active scene under mutex
@@ -310,6 +453,8 @@ esp_err_t scene_engine_init(void)
 esp_err_t scene_engine_activate(uint32_t scene_id)
 {
     if (s_active_mutex == NULL) return ESP_ERR_INVALID_STATE;
+    if (!scene_registry_find(scene_id)) return ESP_ERR_NOT_FOUND;
+    realtime_stop(true);
     if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
         return ESP_ERR_TIMEOUT;
 
@@ -339,6 +484,7 @@ esp_err_t scene_engine_activate(uint32_t scene_id)
 esp_err_t scene_engine_deactivate(void)
 {
     if (s_active_mutex == NULL) return ESP_ERR_INVALID_STATE;
+    realtime_stop(true);
     if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(100)) != pdTRUE)
         return ESP_ERR_TIMEOUT;
 
@@ -359,24 +505,61 @@ esp_err_t scene_engine_deactivate(void)
 void scene_engine_set_output_suspended(bool suspended)
 {
     s_output_suspended = suspended;
+    if (!suspended) s_rt_redraw = true; // a stream overwrites the status display
     // A running scene resumes on its next frame; the direct colour needs
     // writing back.
     if (!suspended && !s_has_active_scene) write_direct();
 }
 
-void scene_engine_streaming_keepalive(void)
+void scene_engine_realtime_frame(const uint8_t *rgb, size_t pixels)
 {
-    s_streaming_last_ms = (uint32_t)(esp_timer_get_time() / 1000);
-    s_streaming = true;
+    realtime_touch(rgb, pixels);
 }
 
-void scene_engine_streaming_end(void)
+void scene_engine_realtime_keepalive(void)
 {
-    if (s_streaming) {
-        s_streaming = false;
-        ESP_LOGI(TAG, "Streaming ended — scene engine resumed");
-        if (!s_has_active_scene) write_direct(); // nothing else replaces the streamed frame
+    realtime_touch(NULL, 0);
+}
+
+bool scene_engine_realtime_active(void)
+{
+    return s_realtime;
+}
+
+// Centres quantised to centimetres, so tiles in one column compare equal on x
+// and sort bottom to top.
+static int pixel_order_cmp(const nanoleaf_tile_t *a, const nanoleaf_tile_t *b)
+{
+    if (a->positioned != b->positioned) return a->positioned ? -1 : 1;
+    if (a->positioned) {
+        long ax = lroundf(a->x * 100.0f), bx = lroundf(b->x * 100.0f);
+        if (ax != bx) return ax < bx ? -1 : 1;
+        long ay = lroundf(a->y * 100.0f), by = lroundf(b->y * 100.0f);
+        if (ay != by) return ay < by ? -1 : 1;
     }
+    return (int)a->short_id - (int)b->short_id;
+}
+
+size_t scene_engine_pixel_order(uint8_t *short_ids, size_t max)
+{
+    const nanoleaf_network_t *net = nanoleaf_get_network();
+    const nanoleaf_tile_t *sorted[NANOLEAF_MAX_TILES];
+    size_t n = net->count < NANOLEAF_MAX_TILES ? net->count : NANOLEAF_MAX_TILES;
+
+    // Insertion sort: at most 32 tiles.
+    for (size_t i = 0; i < n; i++) {
+        const nanoleaf_tile_t *t = &net->tiles[i];
+        size_t j = i;
+        while (j > 0 && pixel_order_cmp(t, sorted[j - 1]) < 0) {
+            sorted[j] = sorted[j - 1];
+            j--;
+        }
+        sorted[j] = t;
+    }
+
+    if (n > max) n = max;
+    for (size_t i = 0; i < n; i++) short_ids[i] = sorted[i]->short_id;
+    return n;
 }
 
 uint32_t scene_engine_get_active_id(void)
@@ -457,6 +640,7 @@ esp_err_t scene_write_all(uint8_t r, uint8_t g, uint8_t b,
 void scene_engine_set_color(uint8_t r, uint8_t g, uint8_t b)
 {
     if (s_active_mutex == NULL) return;
+    realtime_stop(true);
     if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(100)) != pdTRUE) return;
 
     s_direct_r = r;

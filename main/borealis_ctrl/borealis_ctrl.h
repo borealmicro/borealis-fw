@@ -7,7 +7,6 @@
 extern "C" {
 #endif
 
-#define BOREALIS_CTRL_UDP_PORT      9000
 #define BOREALIS_CTRL_FIRMWARE_VER  (esp_app_get_description()->version) // PROJECT_VER
 // The board, as named in borealis-hw (borealis-<family><revision>). Matter's
 // numeric HardwareVersion (CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION) is the
@@ -19,11 +18,11 @@ extern "C" {
 #define BOREALIS_CTRL_API_VERSION   1
 
 /**
- * @brief Start the Borealis UDP control service.
+ * @brief Start the local network services: the HTTP API and the DDP receiver.
  *
- * Registers the _borealis._udp mDNS service and starts the UDP listener task.
- * Safe to call from the kInterfaceIpAddressChanged event — idempotent after
- * the first successful call.
+ * Registers the _borealis._tcp mDNS service and starts the servers. Safe to
+ * call from the kInterfaceIpAddressChanged event — idempotent after the
+ * first successful call.
  *
  * @return ESP_OK (failures are logged; mDNS registration is retried on the
  *         next call).

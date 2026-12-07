@@ -88,6 +88,13 @@ esp_err_t nanoleaf_set_all(uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t b
 esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
 
 /**
+ * @brief Like nanoleaf_set_tile(), but send only what differs from the
+ * tile's last written colour and brightness. For realtime streaming, where
+ * the serial bus is the bottleneck. The tile must be known.
+ */
+esp_err_t nanoleaf_update_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness);
+
+/**
  * @brief Return a read-only pointer to the current tile network state.
  */
 const nanoleaf_network_t *nanoleaf_get_network(void);

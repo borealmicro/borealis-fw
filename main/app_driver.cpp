@@ -82,7 +82,7 @@ static void hsv_to_rgb(uint8_t h_matter, uint8_t s_matter,
 }
 
 // Inverse of hsv_to_rgb — used to mirror direct-colour changes that originate
-// outside Matter (HTTP API, UDP API, scenes) back into the ColorControl
+// outside Matter (HTTP API, scenes) back into the ColorControl
 // hue/saturation attributes.
 static void rgb_to_hsv(uint8_t r, uint8_t g, uint8_t b,
                         uint8_t *h_matter, uint8_t *s_matter)
@@ -150,7 +150,7 @@ static uint8_t brightness_to_level(uint8_t brightness)
 // RGB last pushed to the scene engine by push_matter_color(). Used by
 // app_driver_sync_from_scene_engine() to tell apart Matter-originated colour
 // changes (echoed straight back, ignore) from changes made elsewhere — HTTP
-// API, UDP API, scenes — which must be mirrored into Matter attributes.
+// API, scenes — which must be mirrored into Matter attributes.
 static uint8_t s_last_pushed_r, s_last_pushed_g, s_last_pushed_b;
 static bool    s_have_last_pushed = false;
 
@@ -175,7 +175,7 @@ static void push_matter_color(void)
 // --------------------------------------------------------------------------
 // Scene-engine → Matter sync
 //
-// Mirrors state changes that originate outside Matter (HTTP API, UDP API,
+// Mirrors state changes that originate outside Matter (HTTP API,
 // scenes starting and stopping) back into the Matter attribute store so
 // that subscribed controllers (Apple Home, Google Home) see the change. Power
 // and level go through attribute::update() — the same mechanism
@@ -205,7 +205,7 @@ static void report_color_attr(uint32_t attribute_id, uint8_t value)
 
 static void app_driver_sync_from_scene_engine(void)
 {
-    // Notifications arrive on the HTTP, UDP, timer and Matter tasks, and the
+    // Notifications arrive on the HTTP, timer and Matter tasks, and the
     // Matter attribute callbacks write s_state too. The CHIP stack lock
     // serialises them (it is already held when this runs on the Matter task).
     esp_matter::lock::status_t lock = esp_matter::lock::chip_stack_lock(portMAX_DELAY);
@@ -541,7 +541,7 @@ esp_err_t app_driver_light_set_defaults(uint16_t endpoint_id) {
     err |= app_driver_light_set_power(handle, &val);
 
     // From here on, mirror state changes that originate outside Matter
-    // (HTTP API, UDP API, scenes) back into the Matter attribute store so
+    // (HTTP API, scenes) back into the Matter attribute store so
     // Apple Home / Google Home stay in sync. Registered last — s_state and
     // s_last_pushed_* now match the live Matter attributes, so the loop
     // guard in app_driver_sync_from_scene_engine() starts in the right state.

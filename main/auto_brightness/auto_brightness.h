@@ -40,7 +40,7 @@ esp_err_t auto_brightness_init(void);
  *
  * While enabled, the control loop maps ambient lux to the scene engine's
  * global brightness via the current curve. Any brightness change that didn't
- * originate from this module (Matter, HTTP API, UDP API) is treated as a
+ * originate from this module (Matter, HTTP API) is treated as a
  * manual override and automatically disables auto-brightness — mirrors how a
  * physical dimmer knob would take over from an "auto" mode.
  */

@@ -399,6 +399,24 @@ esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, u
     return ESP_OK;
 }
 
+esp_err_t nanoleaf_update_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
+{
+    nanoleaf_tile_t *t = find_tile_by_short_id(&s_network, short_id);
+    if (t == NULL) return ESP_ERR_NOT_FOUND;
+
+    if (t->r != r || t->g != g || t->b != b || t->w != 0) {
+        esp_err_t err = nanoleaf_cmd_fade_color(short_id, r, g, b, 0, 0);
+        if (err != ESP_OK) return err;
+        t->r = r; t->g = g; t->b = b; t->w = 0;
+    }
+    if (t->brightness != brightness) {
+        esp_err_t err = nanoleaf_cmd_set_brightness(short_id, brightness);
+        if (err != ESP_OK) return err;
+        t->brightness = brightness;
+    }
+    return ESP_OK;
+}
+
 const nanoleaf_network_t *nanoleaf_get_network(void)
 {
     return &s_network;

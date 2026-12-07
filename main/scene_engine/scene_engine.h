@@ -29,7 +29,8 @@ extern "C" {
 // scene_t in BSS, so raising this eats into Matter commissioning headroom.
 #define SCENE_REGISTRY_MAX_USER     10
 
-#define SCENE_STREAM_TIMEOUT_MS    5000  // resume scene after this many ms without UDP frames
+// Realtime (DDP) streaming ends after this long without data.
+#define SCENE_REALTIME_TIMEOUT_MS  2500
 
 // -------------------------------------------------------------------------
 // Scene parameter
@@ -169,18 +170,40 @@ esp_err_t scene_engine_activate(uint32_t scene_id);
  */
 esp_err_t scene_engine_deactivate(void);
 
-/**
- * @brief Start or extend UDP realtime streaming. Call on every received
- * streaming frame: the engine skips its tile writes until
- * SCENE_STREAM_TIMEOUT_MS pass without one, or streaming is ended.
- */
-void scene_engine_streaming_keepalive(void);
+// -------------------------------------------------------------------------
+// Realtime mode
+//
+// While a stream (DDP) sends frames, the engine shows them instead of the
+// scene or the direct colour, and the mic is off. The active scene and
+// colour are kept. Global brightness and power still apply, so the lights
+// stay off while off. Realtime ends SCENE_REALTIME_TIMEOUT_MS after the
+// last data. Activating a scene or setting a colour ends it too, and the
+// stream is then ignored until it pauses for the timeout, so people can take
+// the lights back from a sender that is still running.
+// -------------------------------------------------------------------------
 
 /**
- * @brief Explicitly end streaming mode and resume the scene engine (or, with
- * no scene running, show the direct colour again).
+ * @brief Show a streamed frame: `pixels` RGB triplets in pixel order (see
+ * scene_engine_pixel_order()). Starts or extends realtime mode. The engine
+ * shows the newest frame on its next tick; older ones are dropped.
  */
-void scene_engine_streaming_end(void);
+void scene_engine_realtime_frame(const uint8_t *rgb, size_t pixels);
+
+/**
+ * @brief Extend realtime mode without a new frame (stream data that hasn't
+ * completed a frame yet).
+ */
+void scene_engine_realtime_keepalive(void);
+
+/** @brief Whether a stream is being shown. */
+bool scene_engine_realtime_active(void);
+
+/**
+ * @brief The streamed pixel order: short IDs of the tiles for pixels 0, 1,
+ * 2… Left to right, then bottom to top, by tile centre; tiles without a
+ * position come last, by short ID. Returns the number of pixels.
+ */
+size_t scene_engine_pixel_order(uint8_t *short_ids, size_t max);
 
 /**
  * @brief Stop or resume writing to the tiles, so something else can use them
@@ -294,7 +317,7 @@ typedef void (*scene_engine_notify_fn_t)(void);
 /**
  * @brief Register a callback fired after light state changes — power,
  * brightness, direct colour, or active scene — regardless of which layer
- * made the call (Matter, button, HTTP API, or UDP API).
+ * made the call (Matter, button or HTTP API).
  *
  * Up to SCENE_ENGINE_MAX_NOTIFY_CBS callbacks may be registered (the
  * Matter attribute bridge and auto-brightness). Each is invoked with

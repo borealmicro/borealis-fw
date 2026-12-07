@@ -1,0 +1,66 @@
+# Borealis DDP (realtime streaming)
+
+The controller receives [DDP (Distributed Display Protocol)](http://www.3waylabs.com/ddp/) on **UDP port 4048**, so lighting software such as xLights and LedFx can drive the panels frame by frame. Each panel is one RGB pixel.
+
+## Setting up a sender
+
+You need the controller's IP address (in the Borealis app's device settings) and its number of panels.
+
+**xLights**
+
+1. Controllers → Discover. The controller answers DDP discovery and shows up as Boreal Micro, with its channel count set (panels × 3). Or add an Ethernet controller by hand: protocol DDP, the controller's IP, channels = panels × 3.
+2. Untick **Keep Channel Numbers**, unless this controller's start channel is 1. When it's ticked, xLights sends the controller's absolute channel numbers, which point past the panels.
+3. Build a custom model with one node per panel, numbered in [pixel order](#pixel-order).
+
+**LedFx**
+
+Add a device of type DDP: the controller's IP, port 4048, pixel count = number of panels.
+
+**Other software**
+
+Anything that sends 8-bit RGB DDP to port 4048 works.
+
+## Realtime mode
+
+| | |
+|---|---|
+| Starts | With the first data packet |
+| While streaming | The stream replaces the scene or colour, which is kept. The mic is off |
+| Ends | 2.5 s after the last data packet. The scene or colour comes back |
+| Power off | The lights stay off, and show the stream again when turned on |
+| Brightness | The light's brightness, including auto-brightness, applies to the stream |
+| Taking the lights back | Activating a scene or setting a colour ends realtime mode, and the stream is ignored until it pauses for 2.5 s |
+
+`GET /api/v1/lights` reports `"realtime": {"active": true, "source": "ddp"}` while streaming.
+
+### Frame rate
+
+The controller draws the newest frame at up to 30 fps and drops the rest, so a faster sender is fine. The panels' serial bus takes about 1 ms per panel, so only panels whose colour changed are written.
+
+## Pixel order
+
+Pixels go left to right by panel centre, and bottom to top within a column; panels without a known position come last. [`GET /api/v1/layout`](http-api.md#get-apiv1layout) lists each pixel's panel and position. Pixels start black when a stream starts; data beyond the last panel is ignored.
+
+## Protocol details
+
+Header (10 bytes, 14 with a timecode, which is ignored):
+
+| Byte | Field | Accepted |
+|---|---|---|
+| 0 | Flags | Version 1 (`0x40`), with push (`0x01`), query (`0x02`) or timecode (`0x10`). Reply and storage packets are ignored |
+| 1 | Sequence | Ignored |
+| 2 | Data type | `0x0B` (8-bit RGB), and `0x00` or `0x01` as xLights and older senders use. `0x1B` (8-bit RGBW): white is added to red, green and blue. A custom type (`0x80` set) only without data, as in xLights' sync packet. Others are ignored |
+| 3 | ID | Data: 1 (display) or 255 (all). Queries: 250 (config), 251 (status) |
+| 4–7 | Offset | Byte offset into the frame |
+| 8–9 | Length | Up to 1440 |
+
+A frame is shown when a packet has the push flag. Senders that never set push have every packet shown. xLights' sync mode, which broadcasts a push-only packet after the data, works too.
+
+Queries are answered to the sender with flags `0x44` (version 1, reply) and a JSON body:
+
+| ID | Reply |
+|---|---|
+| 251 status | `{"status":{"man":"Boreal Micro","mod":"<model>","ver":"<firmware version>"}}` (`model` as in `GET /api/v1/device`, e.g. `aurora`) |
+| 250 config | `{"config":{"ports":[{"port":"1","ts":"0","l":"<panel count>"}]}}` |
+
+There's no authentication: anything on the network can stream to the panels.

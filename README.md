@@ -1,6 +1,6 @@
 # Borealis Firmware
 
-**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP/UDP API, used by the Borealis app and the Home Assistant integration. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels).
+**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP API, used by the Borealis app and the Home Assistant integration, and takes realtime DDP streams from lighting software such as xLights and LedFx. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels).
 
 **This repository** is the firmware that runs on the controller.
 
@@ -85,9 +85,9 @@ To factory reset and re-commission, hold the user button for 10 seconds until th
 
 ## Local network API
 
-Besides Matter, the controller has an HTTP API ([docs/http-api.md](docs/http-api.md)) and a UDP API ([docs/udp-api.md](docs/udp-api.md)) for low-latency control, used by the Borealis app and the [Home Assistant integration](https://github.com/borealmicro/borealis-ha).
+Besides Matter, the controller has an HTTP API ([docs/http-api.md](docs/http-api.md)), used by the Borealis app and the [Home Assistant integration](https://github.com/borealmicro/borealis-ha), and receives [DDP](docs/ddp.md) streams on UDP port 4048.
 
-**There's no authentication.** Anything on your network can control the light, rename it, change its scenes, or install firmware. Firmware must still be signed with the right key (see [Signing key](#signing-key)). Keep the controller on a network you trust.
+**There's no authentication.** Anything on your network can control the light, rename it, change its scenes, stream to it, or install firmware. Firmware must still be signed with the right key (see [Signing key](#signing-key)). Keep the controller on a network you trust.
 
 ## Project Structure
 
@@ -96,7 +96,7 @@ borealis-fw/
 ├── main/
 │   ├── app_main.cpp          # Entry point: init order, Matter start
 │   ├── app_driver.cpp        # Matter attribute callbacks, Matter <-> scene engine sync, button
-│   ├── borealis_ctrl/        # HTTP API, UDP API, mDNS, device name, firmware updates
+│   ├── borealis_ctrl/        # HTTP API, DDP receiver, mDNS, device name, firmware updates
 │   ├── scene_engine/         # Scene registry, render task, effects/ (one file per engine)
 │   ├── nanoleaf/             # Tile discovery, layout and serial protocol
 │   ├── audio_analysis/       # Microphone analysis: levels, bands, beats, tempo
@@ -106,7 +106,7 @@ borealis-fw/
 │   ├── wifi_setup/           # Wi-Fi setup over Bluetooth for the app
 │   └── status_display/       # Status LED and setup progress on the tiles
 ├── boards/borealis/          # Pin assignments (Kconfig)
-├── docs/                     # HTTP and UDP API references, audio analysis notes
+├── docs/                     # HTTP API and DDP references, audio analysis notes
 ├── sdkconfig.defaults        # Default build configuration
 └── partitions.csv            # Flash partition layout (two OTA slots)
 ```

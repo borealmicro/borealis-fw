@@ -140,6 +140,7 @@ Returns full light state including the current direct colour.
     { "lux": 1000.0, "brightness": 255 }
   ],
   "lux": 87.5,
+  "realtime": { "active": false },
   "mic_active": false,
   "mic_low_memory": false
 }
@@ -155,7 +156,9 @@ Returns full light state including the current direct colour.
 
 `lux` is the current ambient light reading and is omitted entirely if the device has no lux sensor (or it failed to initialize).
 
-`mic_active` is `true` while the microphone is capturing. It only runs while an audio-reactive scene is active and the lights are on.
+`realtime.active` is `true` while a [DDP](ddp.md) stream is showing instead of the scene or colour; `realtime.source` is then `"ddp"`. The other fields still describe the scene or colour, which comes back when the stream ends.
+
+`mic_active` is `true` while the microphone is capturing. It only runs while an audio-reactive scene is active, the lights are on and no stream is showing.
 
 `mic_low_memory` is `true` when an audio-reactive scene should be running the mic but the controller doesn't have enough free memory to run it and still leave the network what it needs. The scene shows its quiet state until there is room again; the controller retries every 5 s.
 
@@ -239,7 +242,7 @@ Sets a direct RGB colour on all tiles. Deactivates any running scene; `active_sc
 
 Enables/disables auto-brightness. Persisted to NVS.
 
-While enabled, brightness is driven by the ambient light sensor via the current curve (see below) instead of manual control; any manual brightness change (`POST /api/v1/lights/brightness`, the UDP API, or Matter) automatically disables it again, the same way turning a physical dimmer takes a fixture out of "auto" mode.
+While enabled, brightness is driven by the ambient light sensor via the current curve (see below) instead of manual control; any manual brightness change (`POST /api/v1/lights/brightness` or Matter) automatically disables it again, the same way turning a physical dimmer takes a fixture out of "auto" mode.
 
 **Request**
 
@@ -569,6 +572,28 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 | `side_m` | Physical side length in metres |
 | `rotation` | Tile rotation in degrees. For triangles, `0°` = apex up (▲), `180°` = apex down (▽) |
 | `positioned` | `false` if the tile could not be placed in the layout graph (disconnected topology) |
+
+---
+
+## Layout
+
+### GET /api/v1/layout
+
+The panels in the order a [DDP](ddp.md) stream addresses them, one pixel each.
+
+**Response**
+
+```json
+{
+  "pixels": [
+    { "index": 0, "short_id": 1, "n_edges": 3, "x": 0.0,   "y": 0.0,  "rotation": 0 },
+    { "index": 1, "short_id": 3, "n_edges": 3, "x": 0.0,   "y": 0.5,  "rotation": 0 },
+    { "index": 2, "short_id": 2, "n_edges": 3, "x": 0.144, "y": 0.25, "rotation": 180 }
+  ]
+}
+```
+
+`x`, `y` (metres) and `rotation` (degrees) are as in [`GET /api/v1/diagnostics`](#get-apiv1diagnostics), and are omitted for a panel without a known position.
 
 ---
 
