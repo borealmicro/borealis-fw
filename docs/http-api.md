@@ -89,7 +89,7 @@ Other requests wait while an upload is in progress (about 15 s on a good connect
 | 409 | `An update has been installed; the controller is restarting` | Sent in the second before the restart |
 | 413 | `Image must be 288-1966080 bytes` | Empty, or larger than an OTA slot |
 
-**Releases.** Firmware is published as GitHub releases tagged `v<version>`. All models share a version and a release; each release has one image per model and a `manifest.json` that clients pick from by `model`:
+**Releases.** Firmware is published as GitHub releases tagged `v<version>`, with notes written as in [release-notes.md](release-notes.md): the Borealis app shows them as the changelog. All models share a version and a release; each release has one image per model and a `manifest.json` that clients pick from by `model`:
 
 ```json
 {
@@ -567,6 +567,7 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 
 | Tile field | Description |
 |------------|-------------|
+| `short_id` | The panel's bus address. It changes every time the panels are discovered, and doesn't start at 1: each discovery uses a different range (1–32, 33–64 … 193–224) so that panels still holding an old address can't clash with new ones |
 | `x`, `y` | World-space centroid in metres |
 | `n_edges` | Number of edges (3 = triangle, 4 = square, etc.) |
 | `side_m` | Physical side length in metres |

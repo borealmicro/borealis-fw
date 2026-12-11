@@ -540,6 +540,10 @@ esp_err_t app_driver_light_set_defaults(uint16_t endpoint_id) {
     attribute::get_val(attribute, &val);
     err |= app_driver_light_set_power(handle, &val);
 
+    // Only now show anything: the steps above each repaint the tiles, and
+    // before them the scene engine would show its default warm white.
+    scene_engine_start_output();
+
     // From here on, mirror state changes that originate outside Matter
     // (HTTP API, scenes) back into the Matter attribute store so
     // Apple Home / Google Home stay in sync. Registered last — s_state and

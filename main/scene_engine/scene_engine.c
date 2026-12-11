@@ -74,6 +74,10 @@ static SemaphoreHandle_t s_active_mutex;
 
 // Set while the status display shows setup progress on the tiles.
 static volatile bool     s_output_suspended    = false;
+// False until the saved colour or scene is loaded (scene_engine_start_output()),
+// so the tiles don't show the built-in default, full-brightness warm white,
+// between discovery and the restore.
+static volatile bool     s_output_started      = false;
 
 static float             s_measured_fps        = 0.0f;
 static uint32_t          s_active_scene_id     = 0;
@@ -198,7 +202,7 @@ static inline uint8_t apply_global(uint8_t brightness)
 // engine task isn't drawing a scene, since then nothing else refreshes them.
 static void write_direct(void)
 {
-    if (s_output_suspended || s_realtime) return;
+    if (!s_output_started || s_output_suspended || s_realtime) return;
     if (nanoleaf_tile_lock()) {
         nanoleaf_set_all(s_direct_r, s_direct_g, s_direct_b, 0, apply_global(255));
         nanoleaf_tile_unlock();
@@ -360,7 +364,7 @@ static void scene_engine_task(void *arg)
             realtime_stop_ex(false, true);
         }
 
-        if (s_output_suspended) continue;
+        if (!s_output_started || s_output_suspended) continue;
 
         // Tiles plugged in, unplugged or rediscovered: per-tile effect state
         // no longer matches, so start the scene afresh. Without a scene,
@@ -500,6 +504,15 @@ esp_err_t scene_engine_deactivate(void)
     schedule_save();
     notify_state_change();
     return ESP_OK;
+}
+
+void scene_engine_start_output(void)
+{
+    s_output_started = true;
+    // The engine task picks up the tile generation and draws a running
+    // scene; the direct colour needs writing.
+    s_rt_redraw = true;
+    if (!s_has_active_scene) write_direct();
 }
 
 void scene_engine_set_output_suspended(bool suspended)

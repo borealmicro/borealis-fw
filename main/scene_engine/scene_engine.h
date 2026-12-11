@@ -206,6 +206,14 @@ bool scene_engine_realtime_active(void);
 size_t scene_engine_pixel_order(uint8_t *short_ids, size_t max);
 
 /**
+ * @brief Start writing to the tiles. Until this is called the engine draws
+ * nothing, so the tiles don't show the built-in default before the saved
+ * state is loaded. Call once the saved colour, scene, brightness and power
+ * have been applied.
+ */
+void scene_engine_start_output(void);
+
+/**
  * @brief Stop or resume writing to the tiles, so something else can use them
  * (the status display, during setup). State changes made while suspended
  * still apply and show once output resumes.

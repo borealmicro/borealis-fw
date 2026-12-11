@@ -98,6 +98,188 @@ static nanoleaf_tile_t *add_tile(nanoleaf_network_t *net, const uint8_t *long_id
 // Discovery
 // --------------------------------------------------------------------------
 
+// Large layouts (20 to 30 tiles) lost their farthest tiles in discovery:
+// they lit up and took broadcast colours but never got a short ID, so scenes
+// skipped them, and moving the controller to the middle of the layout helped.
+// The suspected cause is current through the linkers lifting the far tiles'
+// ground, so their replies don't pull the bus low enough to read. Discovery
+// therefore turns the tiles off first and retries what fails.
+//
+// A timeout is also what an empty edge gives, so it gets fewer attempts than
+// a damaged reply, which means a tile is definitely there.
+#define DISCOVERY_TIMEOUT_ATTEMPTS  2
+#define DISCOVERY_DAMAGED_ATTEMPTS  4
+#define DISCOVERY_ACK_ATTEMPTS      3
+// Time for a driven edge to reach the neighbour and for its firmware to arm
+// itself. 20 ms is at least one full FreeRTOS tick even at 50 Hz, and gives
+// tiles that poll their edge input a full poll period of margin.
+#define DISCOVERY_EDGE_SETTLE_MS    20
+// Time for the tiles' current to fall after they're turned off. Tiles fade
+// to a new colour rather than jump, even with a fade time of 0, so going
+// from full white to off takes a few hundred milliseconds.
+#define DISCOVERY_BLANK_SETTLE_MS   500
+// Each tile lights in this colour as it's found, so the user can watch
+// discovery go: warm white at a low brightness, unlike the setup modes
+// (blue, mint green). The scene or colour comes back when it finishes.
+#define DISCOVERY_FOUND_R           255
+#define DISCOVERY_FOUND_G           160
+#define DISCOVERY_FOUND_B           60
+#define DISCOVERY_FOUND_BRIGHTNESS  64
+// Gap after the brightness broadcast before the next command. Sent back to
+// back with a colour command, the tiles seemed to miss the brightness. 20 ms
+// is at least one full tick at 100 Hz (10 ms could be almost none).
+#define DISCOVERY_COMMAND_GAP_MS    20
+
+// Tiles keep their short ID for as long as they have power, including when
+// only the controller restarts (a firmware update, Wi-Fi setup, a crash). If
+// discovery then gave out the same IDs in a different order, two tiles would
+// hold one ID and both answer to it, which corrupts the walk. There's no
+// command to clear IDs, so each discovery uses a different range of IDs from
+// the one before. 7 ranges of 32 fit below the reserved IDs (0xFE, 0xFF).
+#define SHORT_ID_RANGES             7
+#define SHORT_ID_RANGE_BASE(k)      (1 + (k) * NANOLEAF_MAX_TILES)
+
+// The range the last discovery used, or -1 if none since the controller
+// started.
+static int s_short_id_range = -1;
+
+typedef struct {
+    int retried;  // edges or IDs that needed more than one attempt
+    int failed;   // edges given up on after a damaged reply, or IDs not assigned
+} discovery_stats_t;
+
+// Turn every tile off with a broadcast, which needs no short IDs, and wait
+// for them to fade. Tiles come on white at full brightness, the most current
+// they can draw. The scene engine repaints them once discovery bumps the
+// generation.
+static void blank_tiles_for_discovery(void)
+{
+    // Set the brightness found tiles will show at here, once for all, since
+    // tiles keep their own until told otherwise: full on a fresh power-up,
+    // the last one set after a controller restart.
+    nanoleaf_cmd_set_brightness(NANOLEAF_SHORT_ID_ALL, DISCOVERY_FOUND_BRIGHTNESS);
+    vTaskDelay(pdMS_TO_TICKS(DISCOVERY_COMMAND_GAP_MS));
+    nanoleaf_cmd_fade_color(NANOLEAF_SHORT_ID_ALL, 0, 0, 0, 0, 0);
+    vTaskDelay(pdMS_TO_TICKS(DISCOVERY_BLANK_SETTLE_MS));
+}
+
+// Light a tile that discovery just gave a short ID. Its brightness was set
+// for all tiles in blank_tiles_for_discovery().
+static void show_tile_found(uint8_t short_id)
+{
+    nanoleaf_cmd_fade_color(short_id, DISCOVERY_FOUND_R, DISCOVERY_FOUND_G, DISCOVERY_FOUND_B, 0, 0);
+}
+
+// Pick the ID range for this discovery and return its first ID. Only tiles
+// without a short ID answer 0x09, so silence means every tile still holds an
+// ID from an earlier discovery, maybe from before the controller restarted.
+// The root tile always gets the first ID of a range, so the range it answers
+// on is the one in use; take the next. Freshly powered tiles hold no IDs, and
+// often answer all at once, so a garbled reply counts as an answer.
+//
+// An answer only says that some tile has no ID: after a restart, the others
+// may still hold one (a tile added, or one that lost power), in a range this
+// boot doesn't know. So after a restart, look for the range whatever the
+// answer. That costs up to SHORT_ID_RANGES presence timeouts (0.7 s) when
+// all the tiles are fresh, once per boot.
+static uint8_t choose_short_id_base(void)
+{
+    bool unconfigured = false;
+    esp_err_t err = nanoleaf_cmd_call_unconfigured(&unconfigured);
+    bool all_held = err == ESP_OK && !unconfigured;
+
+    int previous = s_short_id_range;
+    int found = -1;
+    if (all_held || previous < 0) {
+        // Check the range used last first: after a restart it's unknown.
+        int start = previous < 0 ? 0 : previous;
+        for (int i = 0; i < SHORT_ID_RANGES && found < 0; i++) {
+            int k = (start + i) % SHORT_ID_RANGES;
+            bool present = false;
+            if (nanoleaf_cmd_check_presence(SHORT_ID_RANGE_BASE(k), &present) == ESP_OK && present)
+                found = k;
+        }
+        if (found >= 0) {
+            previous = found;
+        } else if (all_held) {
+            // The root tile isn't the one that held the range's first ID
+            // (it was swapped). Other tiles may still clash.
+            ESP_LOGW(TAG, "Tiles hold short IDs, but no tile is on a range's first ID");
+        }
+    }
+
+    int range = (previous + 1) % SHORT_ID_RANGES;  // previous -1 gives range 0
+    s_short_id_range = range;
+    ESP_LOGI(TAG, "Tiles %s; using short IDs from %d",
+             all_held    ? "hold short IDs from an earlier discovery" :
+             found >= 0  ? "partly hold short IDs from an earlier discovery" :
+                           "have no short IDs",
+             SHORT_ID_RANGE_BASE(range));
+    return (uint8_t)SHORT_ID_RANGE_BASE(range);
+}
+
+static esp_err_t set_edge_pin_acked(uint8_t short_id, uint8_t mask)
+{
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < DISCOVERY_ACK_ATTEMPTS; attempt++) {
+        err = nanoleaf_cmd_set_edge_pin(short_id, mask);
+        if (err == ESP_OK) break;
+    }
+    if (err != ESP_OK)
+        ESP_LOGW(TAG, "Tile %d: edge pin 0x%02X not acknowledged (%s)",
+                 short_id, mask, esp_err_to_name(err));
+    return err;
+}
+
+static esp_err_t assign_short_id_acked(const uint8_t *long_id, uint8_t short_id,
+                                       discovery_stats_t *stats)
+{
+    esp_err_t err = ESP_FAIL;
+    int attempt = 0;
+    while (attempt < DISCOVERY_ACK_ATTEMPTS) {
+        err = nanoleaf_cmd_assign_short_id(long_id, short_id);
+        attempt++;
+        if (err == ESP_OK) break;
+    }
+    if (err == ESP_OK && attempt > 1) {
+        stats->retried++;
+        ESP_LOGW(TAG, "Short ID %d assigned after %d attempts", short_id, attempt);
+    } else if (err != ESP_OK) {
+        stats->failed++;
+        ESP_LOGW(TAG, "Short ID %d not assigned after %d attempts (%s)",
+                 short_id, attempt, esp_err_to_name(err));
+    }
+    return err;
+}
+
+// Read the long ID of the tile on `edge` of tile `tile_id`, driving the edge
+// for each attempt and releasing it afterwards. If `driven`, the first
+// attempt uses the edge as the caller left it. Returns the last error, with
+// `damaged` set if any attempt got a reply that was cut short or corrupt.
+static esp_err_t read_edge_long_id(uint8_t tile_id, int edge, bool driven,
+                                   uint8_t *long_id, int *attempts, bool *damaged)
+{
+    esp_err_t err = ESP_FAIL;
+    *attempts = 0;
+    *damaged  = false;
+    while (true) {
+        if (!driven) {
+            set_edge_pin_acked(tile_id, 1 << edge);
+            vTaskDelay(pdMS_TO_TICKS(DISCOVERY_EDGE_SETTLE_MS));
+        }
+        driven = false;
+
+        err = nanoleaf_cmd_read_long_id(long_id);
+        (*attempts)++;
+        if (err == ESP_OK) break;
+        if (err != ESP_ERR_TIMEOUT) *damaged = true;
+        int limit = *damaged ? DISCOVERY_DAMAGED_ATTEMPTS : DISCOVERY_TIMEOUT_ATTEMPTS;
+        if (*attempts >= limit) break;
+    }
+    set_edge_pin_acked(tile_id, 0x00);
+    return err;
+}
+
 // The discovery walk itself. The caller holds the tile mutex. `quiet` keeps
 // "no root tile" out of the log, for the monitor's repeated probes.
 static esp_err_t discover_tiles_locked(bool quiet)
@@ -107,7 +289,8 @@ static esp_err_t discover_tiles_locked(bool quiet)
 
     uint8_t queue[NANOLEAF_MAX_TILES];
     int q_head = 0, q_tail = 0;
-    uint8_t next_short_id = 1;
+    uint8_t next_short_id;
+    discovery_stats_t stats = { 0 };
 
     uint8_t long_id[8];
     esp_err_t err = nanoleaf_edge_pin_select();
@@ -129,11 +312,19 @@ static esp_err_t discover_tiles_locked(bool quiet)
         return err;
     }
 
-    err = nanoleaf_cmd_assign_short_id(long_id, next_short_id);
+    next_short_id = choose_short_id_base();
+
+    // Only now that the root tile answered, so the monitor's probes while
+    // nothing is connected stay quick. The root tile is the nearest, so its
+    // reply is the least affected by the tiles' current.
+    blank_tiles_for_discovery();
+
+    err = assign_short_id_acked(long_id, next_short_id, &stats);
     if (err != ESP_OK) return err;
 
     uint8_t root_short_id = next_short_id;
     add_tile(network, long_id, next_short_id);
+    show_tile_found(next_short_id);
     queue[q_tail++] = next_short_id;
     ESP_LOGI(TAG, "Root tile assigned short ID %d", next_short_id);
     next_short_id++;
@@ -146,43 +337,60 @@ static esp_err_t discover_tiles_locked(bool quiet)
         ESP_LOGI(TAG, "Exploring tile %d", current_id);
 
         for (int edge = 0; edge < tile->n_edges; edge++) {
-            if (is_root) nanoleaf_edge_pin_float();
+            // On the root tile, first see whether this edge faces the
+            // controller: if so, the tile drives our edge pin.
+            if (is_root) {
+                nanoleaf_edge_pin_float();
+                set_edge_pin_acked(current_id, 1 << edge);
+                vTaskDelay(pdMS_TO_TICKS(DISCOVERY_EDGE_SETTLE_MS));
+                bool is_controller_edge = nanoleaf_edge_pin_is_driven();
+                nanoleaf_edge_pin_release();
 
-            nanoleaf_cmd_set_edge_pin(current_id, 1 << edge);
-
-            // Wait for the driven edge to propagate to the neighbour and for
-            // the neighbour's firmware to arm itself. 20 ms guarantees at
-            // least one full FreeRTOS tick even at 50 Hz tick rate, and gives
-            // tiles that poll their edge input (rather than using an interrupt)
-            // a full poll period of margin before we attempt a read.
-            vTaskDelay(pdMS_TO_TICKS(20));
-
-            bool is_controller_edge = is_root && nanoleaf_edge_pin_is_driven();
-
-            if (is_root) nanoleaf_edge_pin_release();
-
-            if (is_controller_edge) {
-                nanoleaf_cmd_set_edge_pin(current_id, 0x00);
-                tile->neighbor_short_id[edge] = NANOLEAF_SHORT_ID_CONTROLLER;
-                ESP_LOGI(TAG, "Root tile edge %d faces the controller", edge);
-                continue;
+                if (is_controller_edge) {
+                    set_edge_pin_acked(current_id, 0x00);
+                    tile->neighbor_short_id[edge] = NANOLEAF_SHORT_ID_CONTROLLER;
+                    ESP_LOGI(TAG, "Root tile edge %d faces the controller", edge);
+                    continue;
+                }
             }
 
-            err = nanoleaf_cmd_read_long_id(long_id);
-
-            nanoleaf_cmd_set_edge_pin(current_id, 0x00);
+            int  attempts;
+            bool damaged;
+            err = read_edge_long_id(current_id, edge, is_root, long_id, &attempts, &damaged);
 
             if (err != ESP_OK) {
-                continue; // genuinely no tile on this edge
+                if (damaged) {
+                    stats.failed++;
+                    ESP_LOGW(TAG, "Tile %d edge %d: gave up after %d attempts (%s); "
+                             "tiles behind this edge may be missing",
+                             current_id, edge, attempts, esp_err_to_name(err));
+                } else {
+                    ESP_LOGI(TAG, "Tile %d edge %d: no reply in %d attempts "
+                             "(no tile, or its replies were lost)", current_id, edge, attempts);
+                }
+                continue;
+            }
+            if (attempts > 1) {
+                stats.retried++;
+                ESP_LOGW(TAG, "Tile %d edge %d: read after %d attempts%s", current_id, edge,
+                         attempts, damaged ? " (damaged replies before)" : "");
             }
 
             nanoleaf_tile_t *neighbor = find_tile_by_long_id(network, long_id);
+            if (neighbor == NULL && network->count >= NANOLEAF_MAX_TILES) {
+                // Give it no ID: the next one is the next range's first,
+                // which the next discovery gives the root tile.
+                ESP_LOGW(TAG, "Tile %d edge %d: more than %d tiles; ignoring the rest",
+                         current_id, edge, NANOLEAF_MAX_TILES);
+                continue;
+            }
             if (neighbor == NULL) {
-                err = nanoleaf_cmd_assign_short_id(long_id, next_short_id);
+                err = assign_short_id_acked(long_id, next_short_id, &stats);
                 if (err != ESP_OK) continue;
 
                 neighbor = add_tile(network, long_id, next_short_id);
                 if (neighbor == NULL) continue;
+                show_tile_found(next_short_id);
 
                 queue[q_tail++] = next_short_id;
                 ESP_LOGI(TAG, "Tile %d edge %d → new tile %d", current_id, edge, next_short_id);
@@ -215,7 +423,12 @@ static esp_err_t discover_tiles_locked(bool quiet)
         }
     }
 
-    ESP_LOGI(TAG, "Discovery complete: %d tile(s) found", network->count);
+    if (stats.failed > 0)
+        ESP_LOGW(TAG, "Discovery complete: %d tile(s) found; %d read(s) needed retries, %d failed",
+                 network->count, stats.retried, stats.failed);
+    else
+        ESP_LOGI(TAG, "Discovery complete: %d tile(s) found; %d read(s) needed retries",
+                 network->count, stats.retried);
     return ESP_OK;
 }
 
@@ -223,13 +436,18 @@ static esp_err_t discover_tiles_locked(bool quiet)
 // The caller holds the tile mutex.
 static esp_err_t discover_and_position_locked(bool quiet)
 {
+    bool had_tiles = s_network.count > 0;
     s_discovering = true;
     esp_err_t err = discover_tiles_locked(quiet);
     // Positioning is best-effort; effects degrade gracefully if it fails.
     if (err == ESP_OK && nanoleaf_compute_positions() != ESP_OK)
         ESP_LOGW(TAG, "Position computation failed; spatial effects will use fallback");
     s_discovering = false;
-    s_generation++;
+    // A probe that still finds nothing changes nothing. Counting it as a
+    // change made the scene engine repaint every second while unplugged,
+    // so replugged tiles showed the colour, went dark for discovery, and
+    // showed it again.
+    if (err == ESP_OK || had_tiles) s_generation++;
     return err;
 }
 
@@ -474,8 +692,17 @@ static void nanoleaf_monitor_task(void *arg)
             } else if (++root_misses >= MONITOR_ROOT_MISSES) {
                 ESP_LOGW(TAG, "Root tile not responding; tiles disconnected, searching");
                 memset(network, 0, sizeof(*network));
-                s_generation++;
                 root_misses = 0;
+                // Search straight away. Tiles replugged within the two
+                // checks are back without IDs, and announcing the empty
+                // network first had the scene engine paint them the direct
+                // colour before discovery turned them off.
+                if (discover_and_position_locked(false) == ESP_OK && network->count > 0) {
+                    ESP_LOGI(TAG, "Tiles connected: %d tile(s)", network->count);
+                    since_heartbeat = 0;
+                } else {
+                    s_generation++;  // gone: the scene engine stops drawing them
+                }
             } else {
                 ESP_LOGD(TAG, "Root tile missed a check (%d of %d)", root_misses, MONITOR_ROOT_MISSES);
             }
