@@ -2,6 +2,7 @@
 #include "nanoleaf_hw.h"
 #include "nanoleaf_protocol.h"
 #include <esp_log.h>
+#include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include <math.h>
 #include <string.h>
@@ -101,30 +102,21 @@ static nanoleaf_tile_t *add_tile(nanoleaf_network_t *net, const uint8_t *long_id
 // Large layouts (20 to 30 tiles) lost their farthest tiles in discovery:
 // they lit up and took broadcast colours but never got a short ID, so scenes
 // skipped them, and moving the controller to the middle of the layout helped.
-// The suspected cause is current through the linkers lifting the far tiles'
-// ground, so their replies don't pull the bus low enough to read. Discovery
-// therefore turns the tiles off first and retries what fails.
+// Tile current through the linkers lifts the far tiles' ground, and their
+// replies may not pull the bus low enough. Discovery keeps every tile off.
 //
-// A timeout is also what an empty edge gives, so it gets fewer attempts than
-// a damaged reply, which means a tile is definitely there.
-#define DISCOVERY_TIMEOUT_ATTEMPTS  2
+// Silence means an empty edge and isn't retried; a damaged reply means a tile
+// is there.
+#define DISCOVERY_TIMEOUT_ATTEMPTS  1
 #define DISCOVERY_DAMAGED_ATTEMPTS  4
 #define DISCOVERY_ACK_ATTEMPTS      3
-// Time for a driven edge to reach the neighbour and for its firmware to arm
-// itself. 20 ms is at least one full FreeRTOS tick even at 50 Hz, and gives
-// tiles that poll their edge input a full poll period of margin.
-#define DISCOVERY_EDGE_SETTLE_MS    20
+// Time for a driven edge to reach the neighbour. Tiles react before their ack
+// arrives; 1 ms is margin. A busy wait, since one tick is 0 to 10 ms.
+#define DISCOVERY_EDGE_SETTLE_US    1000
 // Time for the tiles' current to fall after they're turned off. Tiles fade
 // to a new colour rather than jump, even with a fade time of 0, so going
 // from full white to off takes a few hundred milliseconds.
 #define DISCOVERY_BLANK_SETTLE_MS   500
-// Each tile lights in this colour as it's found, so the user can watch
-// discovery go: warm white at a low brightness, unlike the setup modes
-// (blue, mint green). The scene or colour comes back when it finishes.
-#define DISCOVERY_FOUND_R           255
-#define DISCOVERY_FOUND_G           160
-#define DISCOVERY_FOUND_B           60
-#define DISCOVERY_FOUND_BRIGHTNESS  64
 // Gap after the brightness broadcast before the next command. Sent back to
 // back with a colour command, the tiles seemed to miss the brightness. 20 ms
 // is at least one full tick at 100 Hz (10 ms could be almost none).
@@ -148,26 +140,15 @@ typedef struct {
     int failed;   // edges given up on after a damaged reply, or IDs not assigned
 } discovery_stats_t;
 
-// Turn every tile off with a broadcast, which needs no short IDs, and wait
-// for them to fade. Tiles come on white at full brightness, the most current
-// they can draw. The scene engine repaints them once discovery bumps the
-// generation.
+// Turn every tile off with broadcasts and wait for them to fade. The scene
+// engine repaints them after discovery; brightness 0 matches the new tile
+// records, so it sends each tile its brightness on the first frame.
 static void blank_tiles_for_discovery(void)
 {
-    // Set the brightness found tiles will show at here, once for all, since
-    // tiles keep their own until told otherwise: full on a fresh power-up,
-    // the last one set after a controller restart.
-    nanoleaf_cmd_set_brightness(NANOLEAF_SHORT_ID_ALL, DISCOVERY_FOUND_BRIGHTNESS);
+    nanoleaf_cmd_set_brightness(NANOLEAF_SHORT_ID_ALL, 0);
     vTaskDelay(pdMS_TO_TICKS(DISCOVERY_COMMAND_GAP_MS));
     nanoleaf_cmd_fade_color(NANOLEAF_SHORT_ID_ALL, 0, 0, 0, 0, 0);
     vTaskDelay(pdMS_TO_TICKS(DISCOVERY_BLANK_SETTLE_MS));
-}
-
-// Light a tile that discovery just gave a short ID. Its brightness was set
-// for all tiles in blank_tiles_for_discovery().
-static void show_tile_found(uint8_t short_id)
-{
-    nanoleaf_cmd_fade_color(short_id, DISCOVERY_FOUND_R, DISCOVERY_FOUND_G, DISCOVERY_FOUND_B, 0, 0);
 }
 
 // Pick the ID range for this discovery and return its first ID. Only tiles
@@ -180,7 +161,7 @@ static void show_tile_found(uint8_t short_id)
 // An answer only says that some tile has no ID: after a restart, the others
 // may still hold one (a tile added, or one that lost power), in a range this
 // boot doesn't know. So after a restart, look for the range whatever the
-// answer. That costs up to SHORT_ID_RANGES presence timeouts (0.7 s) when
+// answer. That costs up to SHORT_ID_RANGES presence timeouts (0.14 s) when
 // all the tiles are fresh, once per boot.
 static uint8_t choose_short_id_base(void)
 {
@@ -255,7 +236,8 @@ static esp_err_t assign_short_id_acked(const uint8_t *long_id, uint8_t short_id,
 // Read the long ID of the tile on `edge` of tile `tile_id`, driving the edge
 // for each attempt and releasing it afterwards. If `driven`, the first
 // attempt uses the edge as the caller left it. Returns the last error, with
-// `damaged` set if any attempt got a reply that was cut short or corrupt.
+// `damaged` set if any attempt got a reply that was cut short or corrupt, or
+// the tile didn't ack driving the edge.
 static esp_err_t read_edge_long_id(uint8_t tile_id, int edge, bool driven,
                                    uint8_t *long_id, int *attempts, bool *damaged)
 {
@@ -264,8 +246,8 @@ static esp_err_t read_edge_long_id(uint8_t tile_id, int edge, bool driven,
     *damaged  = false;
     while (true) {
         if (!driven) {
-            set_edge_pin_acked(tile_id, 1 << edge);
-            vTaskDelay(pdMS_TO_TICKS(DISCOVERY_EDGE_SETTLE_MS));
+            if (set_edge_pin_acked(tile_id, 1 << edge) != ESP_OK) *damaged = true;
+            esp_rom_delay_us(DISCOVERY_EDGE_SETTLE_US);
         }
         driven = false;
 
@@ -293,6 +275,11 @@ static esp_err_t discover_tiles_locked(bool quiet)
     discovery_stats_t stats = { 0 };
 
     uint8_t long_id[8];
+
+    // Release every edge pin: tiles keep one driven while powered, so a restart
+    // mid-discovery can leave one selected. The overlapping acks are ignored.
+    nanoleaf_cmd_set_edge_pin(NANOLEAF_SHORT_ID_ALL, 0x00);
+
     esp_err_t err = nanoleaf_edge_pin_select();
     if (err != ESP_OK) return err;
 
@@ -324,7 +311,6 @@ static esp_err_t discover_tiles_locked(bool quiet)
 
     uint8_t root_short_id = next_short_id;
     add_tile(network, long_id, next_short_id);
-    show_tile_found(next_short_id);
     queue[q_tail++] = next_short_id;
     ESP_LOGI(TAG, "Root tile assigned short ID %d", next_short_id);
     next_short_id++;
@@ -339,10 +325,11 @@ static esp_err_t discover_tiles_locked(bool quiet)
         for (int edge = 0; edge < tile->n_edges; edge++) {
             // On the root tile, first see whether this edge faces the
             // controller: if so, the tile drives our edge pin.
+            bool driven = false;
             if (is_root) {
                 nanoleaf_edge_pin_float();
-                set_edge_pin_acked(current_id, 1 << edge);
-                vTaskDelay(pdMS_TO_TICKS(DISCOVERY_EDGE_SETTLE_MS));
+                driven = set_edge_pin_acked(current_id, 1 << edge) == ESP_OK;
+                esp_rom_delay_us(DISCOVERY_EDGE_SETTLE_US);
                 bool is_controller_edge = nanoleaf_edge_pin_is_driven();
                 nanoleaf_edge_pin_release();
 
@@ -356,7 +343,7 @@ static esp_err_t discover_tiles_locked(bool quiet)
 
             int  attempts;
             bool damaged;
-            err = read_edge_long_id(current_id, edge, is_root, long_id, &attempts, &damaged);
+            err = read_edge_long_id(current_id, edge, driven, long_id, &attempts, &damaged);
 
             if (err != ESP_OK) {
                 if (damaged) {
@@ -365,8 +352,7 @@ static esp_err_t discover_tiles_locked(bool quiet)
                              "tiles behind this edge may be missing",
                              current_id, edge, attempts, esp_err_to_name(err));
                 } else {
-                    ESP_LOGI(TAG, "Tile %d edge %d: no reply in %d attempts "
-                             "(no tile, or its replies were lost)", current_id, edge, attempts);
+                    ESP_LOGI(TAG, "Tile %d edge %d: no reply (no tile)", current_id, edge);
                 }
                 continue;
             }
@@ -390,7 +376,6 @@ static esp_err_t discover_tiles_locked(bool quiet)
 
                 neighbor = add_tile(network, long_id, next_short_id);
                 if (neighbor == NULL) continue;
-                show_tile_found(next_short_id);
 
                 queue[q_tail++] = next_short_id;
                 ESP_LOGI(TAG, "Tile %d edge %d → new tile %d", current_id, edge, next_short_id);
@@ -656,7 +641,9 @@ const nanoleaf_network_t *nanoleaf_get_network(void)
 //    boot (and again ~30 s later) while still connected.
 //  - every minute, ping every other tile too. This is the controller's
 //    heartbeat: tiles that don't hear from it reset. The root tile already
-//    gets one every second from the check above.
+//    gets one every second from the check above. Replies are ignored: far
+//    tiles may not be heard under a bright scene. Only the root check
+//    triggers a rediscovery.
 // --------------------------------------------------------------------------
 
 #define MONITOR_INTERVAL_MS  1000
@@ -715,7 +702,7 @@ static void nanoleaf_monitor_task(void *arg)
                     bool ok = false;
                     esp_err_t err = nanoleaf_cmd_check_presence(id, &ok);
                     if (err != ESP_OK || !ok) {
-                        ESP_LOGW(TAG, "Tile %d not present (err: %s)", id, esp_err_to_name(err));
+                        ESP_LOGD(TAG, "Tile %d didn't answer the heartbeat (%s)", id, esp_err_to_name(err));
                     }
                 }
             }

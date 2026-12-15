@@ -26,8 +26,8 @@ extern "C" {
 // Broadcast short ID (all tiles)
 #define NANOLEAF_SHORT_ID_ALL             0xFF
 
-// Response timeout
-#define NANOLEAF_RESPONSE_TIMEOUT_MS      100
+// Response timeout. Replies arrive within ~2 ms; 20 ms is at least one tick.
+#define NANOLEAF_RESPONSE_TIMEOUT_MS      20
 
 /**
  * @brief Calculate CRC16/XModem checksum (poly 0x1021, init 0x0000)

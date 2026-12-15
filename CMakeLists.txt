@@ -5,8 +5,8 @@ cmake_minimum_required(VERSION 3.5)
 # The firmware version, as the app, Home Assistant and Matter see it. Bump
 # it for every release: the app offers an update when a GitHub release's tag
 # (v<version>) is newer.
-set(PROJECT_VER "1.2.0")
-set(PROJECT_VER_NUMBER 3)
+set(PROJECT_VER "1.3.0")
+set(PROJECT_VER_NUMBER 4)
 
 # Which controller this is. The model picks its firmware in a release's
 # manifest.json; the project name (borealis-<model>) is checked before an
