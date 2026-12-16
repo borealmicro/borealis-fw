@@ -37,24 +37,36 @@ static esp_err_t send_command_and_wait_response(const uint8_t *cmd, size_t cmd_l
         return err;
     }
 
-    // Half-duplex: TX is looped back to RX during transmission; flush the echo
-    nanoleaf_uart_flush();
-
-    // Wait for response if expected
-    if (expect_response && response != NULL) {
-        int bytes_received = nanoleaf_uart_receive(response, response_len, NANOLEAF_RESPONSE_TIMEOUT_MS);
-        if (bytes_received < 0) {
-            return ESP_FAIL;
-        }
-        if (bytes_received == 0) {
-            return ESP_ERR_TIMEOUT; // no tile answered (e.g. an empty edge during discovery)
-        }
-        if ((size_t)bytes_received < response_len) {
-            ESP_LOGW(TAG, "Incomplete response: received %d of %d bytes", bytes_received, response_len);
-            return ESP_ERR_INVALID_SIZE;
-        }
+    if (!expect_response || response == NULL) {
+        // Half-duplex: TX is looped back to RX; drop the echo
+        nanoleaf_uart_flush();
+        return ESP_OK;
     }
-    
+
+    // Read the echo and the reply together. Flushing the echo instead races
+    // the reply, which starts within 90 µs: if this task resumed any later,
+    // the flush threw the reply away and the tile looked absent.
+    uint8_t rx[64];
+    size_t total = cmd_len + response_len;
+    if (total > sizeof(rx)) return ESP_ERR_INVALID_SIZE;
+    int bytes_received = nanoleaf_uart_receive(rx, total, NANOLEAF_RESPONSE_TIMEOUT_MS);
+    if (bytes_received < 0) {
+        return ESP_FAIL;
+    }
+    if ((size_t)bytes_received <= cmd_len) {
+        return ESP_ERR_TIMEOUT; // no tile answered (e.g. an empty edge during discovery)
+    }
+    if (memcmp(rx, cmd, cmd_len) != 0) {
+        ESP_LOGD(TAG, "Echo didn't match the command");
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    size_t got = bytes_received - cmd_len;
+    if (got < response_len) {
+        ESP_LOGD(TAG, "Incomplete response: received %d of %d bytes", (int)got, (int)response_len);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    memcpy(response, rx + cmd_len, response_len);
+
     return ESP_OK;
 }
 
@@ -94,6 +106,11 @@ esp_err_t nanoleaf_cmd_set_edge_pin(uint8_t short_id, uint8_t edge_pin_mask)
     cmd[1] = short_id;
     cmd[2] = edge_pin_mask;
     
+    // Every tile acks a broadcast at once, so don't wait for it
+    if (short_id == NANOLEAF_SHORT_ID_ALL) {
+        return send_command_and_wait_response(cmd, sizeof(cmd), NULL, 0, false);
+    }
+
     uint8_t response[3];
     esp_err_t err = send_command_and_wait_response(cmd, sizeof(cmd), response, sizeof(response), true);
     if (err != ESP_OK) {

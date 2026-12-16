@@ -277,7 +277,7 @@ static esp_err_t discover_tiles_locked(bool quiet)
     uint8_t long_id[8];
 
     // Release every edge pin: tiles keep one driven while powered, so a restart
-    // mid-discovery can leave one selected. The overlapping acks are ignored.
+    // mid-discovery can leave one selected.
     nanoleaf_cmd_set_edge_pin(NANOLEAF_SHORT_ID_ALL, 0x00);
 
     esp_err_t err = nanoleaf_edge_pin_select();
@@ -674,6 +674,11 @@ static void nanoleaf_monitor_task(void *arg)
         } else {
             bool present = false;
             nanoleaf_cmd_check_presence(network->tiles[0].short_id, &present);
+            if (!present) {
+                // Ask again before counting a miss: one lost reply shouldn't
+                // bring two checks a second apart closer to a rediscovery.
+                nanoleaf_cmd_check_presence(network->tiles[0].short_id, &present);
+            }
             if (present) {
                 root_misses = 0;
             } else if (++root_misses >= MONITOR_ROOT_MISSES) {
