@@ -1,8 +1,7 @@
 // Panel layer for borealis-S1: finds Nanoleaf Shapes panels and where they
-// are, and keeps watching for panels that come and go. Implements
-// nanoleaf_fw.h, so the scene engine and API work as on borealis-A1.
-//
-// Colours aren't sent to the panels yet, only remembered.
+// are, sends them colours, and watches for panels that come and go.
+// Implements nanoleaf_fw.h, so the scene engine and API work as on
+// borealis-A1.
 
 #include "nanoleaf_fw.h"
 #include "shapes_bus.h"
@@ -10,6 +9,7 @@
 #include "board.h"
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #include <stdio.h>
 #include <string.h>
 #include <freertos/FreeRTOS.h>
@@ -33,6 +33,10 @@ static const char *TAG = "nanoleaf_shapes";
 #define LAYOUT_READS        6    // until two in a row match
 #define REPLY_WAIT_MS       100
 #define REPLY_GAP_MS        40
+#define REPAINT_MS          1000 // panels don't confirm colours, so repeat them
+
+#define COLOUR_CHUNK        6    // bytes per panel in a colour frame
+#define MAX_FRAME_BYTES     (2 + MAX_PANELS * COLOUR_CHUNK)
 
 static nanoleaf_network_t s_network;
 static SemaphoreHandle_t  s_tile_mutex;
@@ -41,12 +45,18 @@ static volatile uint32_t  s_generation;
 
 static size_t s_panel_count; // on the bus; can exceed s_network.count
 
+static bool    s_painted;       // someone has set colours since the panels were found
+static size_t  s_sent_len;      // of s_work->sent; 0 = send the next frame regardless
+static int64_t s_sent_at_us;
+
 // Working memory for discovery and polling, in PSRAM. Used with the mutex held.
 typedef struct {
     uint8_t            layout[2][MAX_LAYOUT_BYTES];
     shapes_panel_t     panels[MAX_PANELS];
     uint8_t            poll[MAX_PANELS * 2 + 1];
     nanoleaf_network_t network;
+    uint8_t            frame[MAX_FRAME_BYTES];
+    uint8_t            sent[MAX_FRAME_BYTES]; // the last frame sent
 } work_t;
 static work_t *s_work;
 
@@ -196,9 +206,18 @@ static esp_err_t discover_locked(void)
 
     s_panel_count = count;
     if (!same_panels(net, &s_network)) {
+        // The scene engine repaints when the generation changes. Until then
+        // panels keep what they show.
         s_network = *net;
+        s_painted = false;
         s_generation++;
     }
+    if (count > 0) {
+        // Colours carry the brightness, so each panel can have its own.
+        const uint8_t full[] = {SHAPES_CMD_GLOBAL, SHAPES_SET_BRIGHTNESS, 255};
+        shapes_bus_send(full, sizeof(full));
+    }
+    s_sent_len = 0;
     s_discovering = false;
     return count > 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
@@ -221,6 +240,93 @@ bool     nanoleaf_is_discovering(void) { return s_discovering; }
 uint32_t nanoleaf_get_generation(void) { return s_generation; }
 
 const nanoleaf_network_t *nanoleaf_get_network(void) { return &s_network; }
+
+// --------------------------------------------------------------------------
+// Colours
+//
+// One frame colours every panel, so the setters only note what each panel
+// should show, and nanoleaf_tile_unlock() sends it all at once.
+// --------------------------------------------------------------------------
+
+static inline uint8_t scale(uint8_t v, uint8_t brightness)
+{
+    return (uint8_t)((v * brightness + 127) / 255);
+}
+
+// Send the panels' colours if they changed or are due a repeat. The caller
+// holds the mutex.
+static void push_colours_locked(void)
+{
+    if (s_panel_count == 0 || !s_painted) return;
+
+    uint8_t *f = s_work->frame;
+    size_t   n = 0;
+    f[n++] = SHAPES_CMD_COLOURS;
+    f[n++] = 0x03;
+    for (size_t i = s_panel_count; i-- > 0;) {
+        if (i >= s_network.count) { // past NANOLEAF_MAX_TILES: leave as it is
+            f[n++] = 0x01;
+            f[n++] = 0xFF;
+            continue;
+        }
+        const nanoleaf_tile_t *t = &s_network.tiles[i];
+        f[n++] = 5;
+        f[n++] = 0; // fade time, in 0.1 s
+        f[n++] = scale(t->r, t->brightness);
+        f[n++] = scale(t->g, t->brightness);
+        f[n++] = scale(t->b, t->brightness);
+        f[n++] = scale(t->w, t->brightness);
+    }
+
+    int64_t now = esp_timer_get_time();
+    if (n == s_sent_len && memcmp(f, s_work->sent, n) == 0 &&
+        now - s_sent_at_us < REPAINT_MS * 1000) return;
+
+    if (shapes_bus_send(f, n) != ESP_OK) {
+        s_sent_len = 0;
+        return;
+    }
+    memcpy(s_work->sent, f, n);
+    s_sent_len   = n;
+    s_sent_at_us = now;
+}
+
+static void set_colour(nanoleaf_tile_t *t, uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t brightness)
+{
+    t->r = r; t->g = g; t->b = b; t->w = w;
+    t->brightness = brightness;
+    s_painted = true;
+}
+
+esp_err_t nanoleaf_set_all(uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t brightness)
+{
+    for (int i = 0; i < s_network.count; i++) set_colour(&s_network.tiles[i], r, g, b, w, brightness);
+    return ESP_OK;
+}
+
+esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
+{
+    if (short_id == 0 || short_id > s_network.count) return ESP_ERR_NOT_FOUND;
+    set_colour(&s_network.tiles[short_id - 1], r, g, b, 0, brightness);
+    return ESP_OK;
+}
+
+esp_err_t nanoleaf_update_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
+{
+    return nanoleaf_set_tile(short_id, r, g, b, brightness);
+}
+
+bool nanoleaf_tile_lock(void)
+{
+    return s_tile_mutex == NULL || xSemaphoreTake(s_tile_mutex, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+
+void nanoleaf_tile_unlock(void)
+{
+    if (s_tile_mutex == NULL) return;
+    push_colours_locked();
+    xSemaphoreGive(s_tile_mutex);
+}
 
 // --------------------------------------------------------------------------
 // Monitor
@@ -266,7 +372,7 @@ static void monitor_task(void *arg)
                 if (discover_locked() != ESP_OK) ESP_LOGW(TAG, "Panels disconnected, searching");
             }
         }
-        xSemaphoreGive(s_tile_mutex);
+        nanoleaf_tile_unlock(); // repeats the colours when they're due
         if (discovered) vTaskDelay(pdMS_TO_TICKS(SETTLE_MS));
     }
 }
@@ -287,42 +393,4 @@ esp_err_t nanoleaf_init(void)
     if (xTaskCreatePinnedToCore(monitor_task, "nl_monitor", BOARD_STACK(3072), NULL, 5, NULL, 1) != pdPASS)
         return ESP_ERR_NO_MEM;
     return ESP_OK;
-}
-
-// --------------------------------------------------------------------------
-// Mutex and colours
-// --------------------------------------------------------------------------
-
-bool nanoleaf_tile_lock(void)
-{
-    return s_tile_mutex == NULL || xSemaphoreTake(s_tile_mutex, pdMS_TO_TICKS(50)) == pdTRUE;
-}
-
-void nanoleaf_tile_unlock(void)
-{
-    if (s_tile_mutex != NULL) xSemaphoreGive(s_tile_mutex);
-}
-
-static void remember(nanoleaf_tile_t *t, uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t brightness)
-{
-    t->r = r; t->g = g; t->b = b; t->w = w;
-    t->brightness = brightness;
-}
-
-esp_err_t nanoleaf_set_all(uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t brightness)
-{
-    for (int i = 0; i < s_network.count; i++) remember(&s_network.tiles[i], r, g, b, w, brightness);
-    return ESP_OK;
-}
-
-esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
-{
-    if (short_id == 0 || short_id > s_network.count) return ESP_ERR_NOT_FOUND;
-    remember(&s_network.tiles[short_id - 1], r, g, b, 0, brightness);
-    return ESP_OK;
-}
-
-esp_err_t nanoleaf_update_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
-{
-    return nanoleaf_set_tile(short_id, r, g, b, brightness);
 }

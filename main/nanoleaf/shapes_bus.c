@@ -3,6 +3,8 @@
 #include <driver/gpio.h>
 #include <driver/uart.h>
 #include <esp_check.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <string.h>
 
@@ -11,6 +13,13 @@ static const char *TAG = "shapes_bus";
 #define BUS_UART        UART_NUM_1
 #define BUS_BAUD        1000000
 #define BUS_RX_BUFFER   1024
+
+// Quiet time between one exchange and the next. With 50 us or less, panels
+// lose their place: they ignore colours and answer polls with a lone CC
+// until the layout is read again. Two panels never did with 100 us.
+#define BUS_QUIET_US    500
+
+static int64_t s_last_activity_us;
 
 esp_err_t shapes_bus_init(void)
 {
@@ -36,8 +45,13 @@ esp_err_t shapes_bus_init(void)
 
 esp_err_t shapes_bus_send(const uint8_t *cmd, size_t len)
 {
-    if (uart_write_bytes(BUS_UART, cmd, len) != (int)len) return ESP_FAIL;
-    return uart_wait_tx_done(BUS_UART, pdMS_TO_TICKS(20) + 1);
+    int64_t quiet = esp_timer_get_time() - s_last_activity_us;
+    if (quiet < BUS_QUIET_US) esp_rom_delay_us(BUS_QUIET_US - quiet);
+
+    bool sent = uart_write_bytes(BUS_UART, cmd, len) == (int)len;
+    esp_err_t err = uart_wait_tx_done(BUS_UART, pdMS_TO_TICKS(20) + 1);
+    s_last_activity_us = esp_timer_get_time();
+    return sent ? err : ESP_FAIL;
 }
 
 size_t shapes_bus_request(const uint8_t *cmd, size_t len, uint8_t *reply, size_t cap,
@@ -63,6 +77,7 @@ size_t shapes_bus_request(const uint8_t *cmd, size_t len, uint8_t *reply, size_t
         if (n >= enough) break;
         if (end >= 0 && memchr(&reply[from], end, n - from) != NULL) break;
     }
+    if (n > 0) s_last_activity_us = esp_timer_get_time();
     return n;
 }
 
