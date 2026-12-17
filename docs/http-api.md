@@ -31,7 +31,7 @@ The light's name and versions.
 }
 ```
 
-`model` identifies the controller variant (which tiles it drives); it's also the mDNS TXT record `model`, and picks the controller's firmware from a release's `manifest.json`. `model_name` is its name for people. `hardware_version` is the board, named as in [borealis-hw](https://github.com/borealmicro/borealis-hw): the panel family letter and revision number (`A1` = first Aurora board, `S1` = first Shapes board). borealis-S1 reports `model` `shapes`; its firmware doesn't drive panels yet, so `tile_count` is 0 and the panel lists are empty. `api_version` goes up when this API changes in a way existing clients can't handle.
+`model` identifies the controller variant (which tiles it drives); it's also the mDNS TXT record `model`, and picks the controller's firmware from a release's `manifest.json`. `model_name` is its name for people. `hardware_version` is the board, named as in [borealis-hw](https://github.com/borealmicro/borealis-hw): the panel family letter and revision number (`A1` = first Aurora board, `S1` = first Shapes board). borealis-S1 reports `model` `shapes`; its firmware reports the panels and their layout, but doesn't light them yet. `api_version` goes up when this API changes in a way existing clients can't handle.
 
 `id` is the device's stable identity — its Wi-Fi MAC as 12 lower-case hex digits — also advertised as the mDNS TXT record `id`. Unlike the IP address or name it never changes, so clients should recognise a light by it.
 

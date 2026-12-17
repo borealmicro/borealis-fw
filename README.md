@@ -1,6 +1,6 @@
 # Borealis Firmware
 
-**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP API, used by the Borealis app and the Home Assistant integration, and takes realtime DDP streams from lighting software such as xLights and LedFx. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels). borealis-S1, for Nanoleaf Shapes, is in development: its firmware runs, but doesn't drive panels yet.
+**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP API, used by the Borealis app and the Home Assistant integration, and takes realtime DDP streams from lighting software such as xLights and LedFx. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels). borealis-S1, for Nanoleaf Shapes, is in development: its firmware finds the panels and their layout, but doesn't light them yet.
 
 **This repository** is the firmware that runs on the controller.
 
@@ -109,7 +109,7 @@ borealis-fw/
 │   ├── app_driver.cpp        # Matter attribute callbacks, Matter <-> scene engine sync, button
 │   ├── borealis_ctrl/        # HTTP API, DDP receiver, mDNS, device name, firmware updates
 │   ├── scene_engine/         # Scene registry, render task, effects/ (one file per engine)
-│   ├── nanoleaf/             # Tile discovery, layout and serial protocol (none yet on borealis-S1)
+│   ├── nanoleaf/             # Tile discovery, layout and serial protocol (nanoleaf_shapes.c and shapes_*.c on borealis-S1)
 │   ├── audio_analysis/       # Microphone analysis: levels, bands, beats, tempo
 │   ├── audio_engine/         # Microphone task (I2S or PDM), on only while an audio scene runs
 │   ├── auto_brightness/      # Lux-to-brightness curve
