@@ -8,11 +8,32 @@ cmake_minimum_required(VERSION 3.5)
 set(PROJECT_VER "1.3.1")
 set(PROJECT_VER_NUMBER 5)
 
-# Which controller this is. The model picks its firmware in a release's
-# manifest.json; the project name (borealis-<model>) is checked before an
-# update is accepted, so a controller never takes another variant's firmware.
-set(BOREALIS_MODEL "aurora")
-set(BOREALIS_MODEL_NAME "Borealis for Nanoleaf Aurora")
+# Which board to build for, as named in borealis-hw (borealis-<board>). A1 is
+# the default; build for another with its argument file, e.g.
+#   idf.py @boards/S1.args build
+if(NOT BOREALIS_BOARD)
+    set(BOREALIS_BOARD "A1")
+endif()
+
+# The model picks its firmware in a release's manifest.json; the project name
+# (borealis-<model>) is checked before an update is accepted, so a controller
+# never takes another variant's firmware.
+if(BOREALIS_BOARD STREQUAL "A1")
+    set(BOREALIS_MODEL "aurora")
+    set(BOREALIS_MODEL_NAME "Borealis for Nanoleaf Aurora")
+    set(BOREALIS_LOCK_FILE "dependencies.lock")
+elseif(BOREALIS_BOARD STREQUAL "S1")
+    set(BOREALIS_MODEL "shapes")
+    set(BOREALIS_MODEL_NAME "Borealis for Nanoleaf Shapes")
+    set(BOREALIS_LOCK_FILE "dependencies.lock.esp32s3")
+else()
+    message(FATAL_ERROR "Unknown BOREALIS_BOARD '${BOREALIS_BOARD}' (A1 or S1)")
+endif()
+
+# Settings every board shares, then the board's own.
+set(SDKCONFIG_DEFAULTS
+    "${CMAKE_SOURCE_DIR}/sdkconfig.defaults"
+    "${CMAKE_SOURCE_DIR}/boards/${BOREALIS_BOARD}.defaults")
 
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_SOURCE_DIR}/boards"
@@ -28,10 +49,13 @@ set(EXTRA_COMPONENT_DIRS
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
+# The lock file records the chip, so each chip has its own.
+idf_build_set_property(DEPENDENCIES_LOCK "${BOREALIS_LOCK_FILE}")
+
 project(borealis-${BOREALIS_MODEL})
 
 idf_build_set_property(COMPILE_DEFINITIONS
-    "BOREALIS_MODEL=\"${BOREALIS_MODEL}\";BOREALIS_MODEL_NAME=\"${BOREALIS_MODEL_NAME}\"" APPEND)
+    "BOREALIS_MODEL=\"${BOREALIS_MODEL}\";BOREALIS_MODEL_NAME=\"${BOREALIS_MODEL_NAME}\";BOREALIS_BOARD=\"${BOREALIS_BOARD}\"" APPEND)
 
 idf_build_set_property(CXX_COMPILE_OPTIONS "-std=gnu++17;-Os;-DCHIP_HAVE_CONFIG_H" APPEND)
 idf_build_set_property(C_COMPILE_OPTIONS "-Os" APPEND)

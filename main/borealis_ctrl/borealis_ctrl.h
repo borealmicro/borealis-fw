@@ -11,8 +11,8 @@ extern "C" {
 // The board, as named in borealis-hw (borealis-<family><revision>). Matter's
 // numeric HardwareVersion (CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION) is the
 // revision number.
-#define BOREALIS_CTRL_HARDWARE_VER  "A1"
-#define BOREALIS_CTRL_MODEL         BOREALIS_MODEL      // set in the top-level CMakeLists.txt
+#define BOREALIS_CTRL_HARDWARE_VER  BOREALIS_BOARD      // set in the top-level CMakeLists.txt
+#define BOREALIS_CTRL_MODEL         BOREALIS_MODEL      // also from CMakeLists.txt
 #define BOREALIS_CTRL_MODEL_NAME    BOREALIS_MODEL_NAME
 // Bumped when the HTTP API changes in a way existing clients can't handle.
 #define BOREALIS_CTRL_API_VERSION   1

@@ -5,6 +5,7 @@
 #include "scene_engine.h"
 #include "scene_registry.h"
 #include "nanoleaf_fw.h"
+#include "board.h"
 #include "auto_brightness.h"
 #include "lux_sensor_fw.h"
 #include "audio_engine_fw.h"
@@ -998,7 +999,7 @@ esp_err_t borealis_http_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port          = BOREALIS_HTTP_PORT;
     cfg.max_uri_handlers     = 20;
-    cfg.stack_size           = 5120;
+    cfg.stack_size           = BOARD_STACK(5120);
     // At most this many clients at once; a new connection beyond that closes
     // the least recently used one (lru_purge). Must leave sockets free for
     // the rest of the firmware: the server itself takes 3 more, and the

@@ -1,5 +1,6 @@
 #include "audio_engine_fw.h"
 #include "audio_engine_hw.h"
+#include "board.h"
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -18,7 +19,7 @@ static const char *TAG = "audio_engine";
 // Lower priority than scene_engine's render task (priority 7, 30 FPS) — this
 // task must never contend with tile rendering for CPU time.
 #define TASK_PRIORITY       4
-#define TASK_STACK          4096
+#define TASK_STACK          BOARD_STACK(4096)
 
 // Heap the rest of the firmware needs to keep working: Wi-Fi RX/TX buffers,
 // lwIP, the web server and Matter all allocate as they go. Starting the mic

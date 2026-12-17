@@ -1,6 +1,4 @@
-CONFIG_IDF_TARGET="esp32c3"
-
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+# Settings every board shares. Each board adds its own: boards/<board>.defaults.
 
 #enable BT
 CONFIG_BT_ENABLED=y
@@ -12,9 +10,8 @@ CONFIG_BT_NIMBLE_ENABLE_CONN_REATTEMPT=n
 #enable lwip ipv6 autoconfig
 CONFIG_LWIP_IPV6_AUTOCONFIG=y
 
-# Use a custom partition table
+# Use a custom partition table (the file is set per board)
 CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 CONFIG_PARTITION_TABLE_OFFSET=0xC000
 
 # Disable chip shell
@@ -49,24 +46,13 @@ CONFIG_LWIP_IPV6_NUM_ADDRESSES=6
 CONFIG_ESP_MATTER_MAX_DYNAMIC_ENDPOINT_COUNT=2
 
 # Matter BasicInformation HardwareVersion: the revision number of the board
-# in BOREALIS_CTRL_HARDWARE_VER ("A1" -> 1), main/borealis_ctrl/borealis_ctrl.h.
+# in BOREALIS_BOARD ("A1", "S1" -> 1), CMakeLists.txt.
 CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION=1
 
 # USB Serial/JTAG Configuration for USB-CDC
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED=y
 
-# Heap headroom for Matter CASE crypto (AES/HKDF/ECDH needs ~8 KB at peak).
-# Do not raise WIFI_DYNAMIC_TX_BUFFER_NUM above 16 or add large static buffers
-# without re-validating that commissioning still succeeds.
-CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
-
-# Heap headroom for Matter commissioning (BLE + Wi-Fi + PASE at once). On the
-# ESP32-C3 IRAM comes out of the same SRAM as the heap, so keeping the Wi-Fi
-# fast paths out of IRAM returns ~10-17 KB; the light moves little data.
-CONFIG_ESP_WIFI_IRAM_OPT=n
-CONFIG_ESP_WIFI_RX_IRAM_OPT=n
-CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
 # One BLE connection is all either setup method uses.
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
 

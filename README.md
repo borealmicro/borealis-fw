@@ -1,10 +1,10 @@
 # Borealis Firmware
 
-**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP API, used by the Borealis app and the Home Assistant integration, and takes realtime DDP streams from lighting software such as xLights and LedFx. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels).
+**Borealis** is a replacement controller for Nanoleaf light panels: a small ESP32-C3 board that plugs into a panel, powered over USB-C, and runs the panels as a Matter light (Apple Home, Google Home, Alexa) with scenes, music-reactive effects and automatic brightness from an ambient light sensor. It also has a local HTTP API, used by the Borealis app and the Home Assistant integration, and takes realtime DDP streams from lighting software such as xLights and LedFx. The first board, borealis-A1, drives Nanoleaf Aurora (Light Panels). borealis-S1, for Nanoleaf Shapes, is in development: its firmware runs, but doesn't drive panels yet.
 
 **This repository** is the firmware that runs on the controller.
 
-Open source Matter-enabled light firmware for the Borealis controller, built on ESP32-C3 using ESP-IDF and the ESP-Matter framework. Controls Nanoleaf Aurora Light Panel tiles and exposes them as a Matter Extended Color Light to Apple Home and other Matter controllers.
+Open source Matter-enabled light firmware for the Borealis controller, built on ESP32-C3 (and ESP32-S3 for borealis-S1) using ESP-IDF and the ESP-Matter framework. Controls Nanoleaf Aurora Light Panel tiles and exposes them as a Matter Extended Color Light to Apple Home and other Matter controllers.
 
 ## Prerequisites
 
@@ -49,11 +49,22 @@ idf.py build
 
 The first build downloads managed components and compiles the full toolchain — this takes a few minutes. Subsequent builds are incremental.
 
+### Building for borealis-S1
+
+The default build is for borealis-A1. For borealis-S1 (ESP32-S3), put its argument file before any `idf.py` command:
+
+```bash
+idf.py @boards/S1.args build
+idf.py @boards/S1.args -p <port> flash monitor
+```
+
+It has its own build folder (`build-S1/`) and configuration (`build-S1/sdkconfig`), so the two boards' builds don't disturb each other. Don't run `set-target`; the argument file sets the chip. Settings every board shares are in `sdkconfig.defaults`, and each board's own are in `boards/<board>.defaults`. After changing either, delete the board's `sdkconfig` to apply it.
+
 ### Build output
 
 | File | Description |
 |---|---|
-| `build/borealis-aurora.bin` | Signed application firmware (`borealis-<model>.bin`, the model is set in `CMakeLists.txt`) |
+| `build/borealis-aurora.bin` | Signed application firmware (`borealis-<model>.bin`; `build-S1/borealis-shapes.bin` for borealis-S1) |
 | `build/bootloader/bootloader.bin` | Bootloader |
 | `build/partition_table/partition-table.bin` | Partition table |
 
@@ -98,17 +109,19 @@ borealis-fw/
 │   ├── app_driver.cpp        # Matter attribute callbacks, Matter <-> scene engine sync, button
 │   ├── borealis_ctrl/        # HTTP API, DDP receiver, mDNS, device name, firmware updates
 │   ├── scene_engine/         # Scene registry, render task, effects/ (one file per engine)
-│   ├── nanoleaf/             # Tile discovery, layout and serial protocol
+│   ├── nanoleaf/             # Tile discovery, layout and serial protocol (none yet on borealis-S1)
 │   ├── audio_analysis/       # Microphone analysis: levels, bands, beats, tempo
-│   ├── audio_engine/         # I2S microphone task, on only while an audio scene runs
+│   ├── audio_engine/         # Microphone task (I2S or PDM), on only while an audio scene runs
 │   ├── auto_brightness/      # Lux-to-brightness curve
 │   ├── lux_sensor/           # VEML7700 ambient light sensor
 │   ├── wifi_setup/           # Wi-Fi setup over Bluetooth for the app
 │   └── status_display/       # Status LED and setup progress on the tiles
-├── boards/borealis/          # Pin assignments (Kconfig)
+├── boards/                   # Per-board settings (<board>.defaults, .args)
+│   └── borealis/             # Pin assignments (Kconfig)
 ├── docs/                     # HTTP API and DDP references, audio analysis notes
-├── sdkconfig.defaults        # Default build configuration
-└── partitions.csv            # Flash partition layout (two OTA slots)
+├── sdkconfig.defaults        # Build configuration shared by every board
+├── partitions.csv            # Flash layout for borealis-A1 (4 MB, two OTA slots)
+└── partitions-8mb.csv        # Flash layout for borealis-S1 (8 MB, two OTA slots)
 ```
 
 ## Troubleshooting

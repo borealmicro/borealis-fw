@@ -1,5 +1,6 @@
 #include "status_display.h"
 #include "nanoleaf_fw.h"
+#include "board.h"
 #include "scene_engine.h"
 #include <math.h>
 #include <driver/ledc.h>
@@ -176,7 +177,7 @@ void status_display_set_setup(status_setup_method_t method)
     s_tiles = TILES_WAITING;
     if (was == STATUS_SETUP_NONE) scene_engine_set_output_suspended(true);
     if (s_task == NULL) {
-        xTaskCreate(tiles_task, "status_tiles", 3072, NULL, 5, &s_task);
+        xTaskCreate(tiles_task, "status_tiles", BOARD_STACK(3072), NULL, 5, &s_task);
     } else {
         xTaskNotifyGive(s_task);
     }

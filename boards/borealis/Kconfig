@@ -1,27 +1,42 @@
 menu "Borealis Board Configuration"
 
+    # The board follows from the chip: CMakeLists.txt sets both.
+    config BOREALIS_BOARD_A1
+        bool
+        default y if IDF_TARGET_ESP32C3
+
+    config BOREALIS_BOARD_S1
+        bool
+        default y if IDF_TARGET_ESP32S3
+
     config BOARD_LED_STAT
         int "Status LED GPIO"
+        default 21 if BOREALIS_BOARD_S1
         default 3
-    
+
     config BOARD_UART_TX
-        int "UART TX Pin"
+        int "Panel bus TX GPIO"
+        default 17 if BOREALIS_BOARD_S1
         default 4
-    
+
     config BOARD_UART_RX
-        int "UART RX Pin"
+        int "Panel bus RX GPIO"
+        default 18 if BOREALIS_BOARD_S1
         default 5
-    
+
     config BOARD_LEAF_EDGE
         int "Leaf Edge GPIO"
+        depends on BOREALIS_BOARD_A1
         default 6
-    
+
     config BOARD_USER_BUTTON
         int "User Button GPIO"
+        default 0 if BOREALIS_BOARD_S1
         default 9
 
     config BOARD_I2C_SCL
         int "I2C SCL GPIO (lux sensor)"
+        default 2 if BOREALIS_BOARD_S1
         default 0
 
     config BOARD_I2C_SDA
@@ -30,15 +45,27 @@ menu "Borealis Board Configuration"
 
     config BOARD_I2S_WS
         int "I2S WS/LRCLK GPIO (microphone)"
+        depends on BOREALIS_BOARD_A1
         default 21
 
     config BOARD_I2S_CLK
         int "I2S BCLK GPIO (microphone)"
+        depends on BOREALIS_BOARD_A1
         default 20
 
     config BOARD_I2S_DATA
         int "I2S DATA GPIO (microphone)"
+        depends on BOREALIS_BOARD_A1
         default 10
 
-    endmenu
-    
+    config BOARD_PDM_CLK
+        int "PDM clock GPIO (microphone)"
+        depends on BOREALIS_BOARD_S1
+        default 5
+
+    config BOARD_PDM_DATA
+        int "PDM data GPIO (microphone)"
+        depends on BOREALIS_BOARD_S1
+        default 4
+
+endmenu

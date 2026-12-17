@@ -1,0 +1,17 @@
+# borealis-A1: Nanoleaf Aurora, ESP32-C3, 4 MB flash.
+CONFIG_IDF_TARGET="esp32c3"
+
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Heap headroom for Matter CASE crypto (AES/HKDF/ECDH needs ~8 KB at peak).
+# Do not raise WIFI_DYNAMIC_TX_BUFFER_NUM above 16 or add large static buffers
+# without re-validating that commissioning still succeeds.
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
+
+# Heap headroom for Matter commissioning (BLE + Wi-Fi + PASE at once). On the
+# ESP32-C3 IRAM comes out of the same SRAM as the heap, so keeping the Wi-Fi
+# fast paths out of IRAM returns ~10-17 KB; the light moves little data.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6

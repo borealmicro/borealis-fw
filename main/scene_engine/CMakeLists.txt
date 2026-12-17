@@ -14,4 +14,5 @@ idf_component_register(
         "effects/effect_audio_spectrum.c"
     INCLUDE_DIRS "."
     REQUIRES nanoleaf freertos nvs_flash esp_timer audio_engine
+    PRIV_REQUIRES borealis
 )

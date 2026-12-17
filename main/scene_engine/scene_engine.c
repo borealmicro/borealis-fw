@@ -2,6 +2,7 @@
 #include "scene_registry.h"
 #include "scene_runtime.h"
 #include "nanoleaf_fw.h"
+#include "board.h"
 #include "effects/effect_static.h"
 #include "effects/effect_gradient_wave.h"
 #include "effects/effect_fireplace.h"
@@ -178,7 +179,7 @@ static inline uint32_t clock_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-#define ENGINE_TASK_STACK     4096
+#define ENGINE_TASK_STACK     BOARD_STACK(4096)
 #define ENGINE_TASK_PRIORITY     7
 #define ENGINE_FPS           SCENE_ENGINE_FPS_DEFAULT
 #define ENGINE_FRAME_MS      (1000u / ENGINE_FPS)

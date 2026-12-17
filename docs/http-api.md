@@ -31,7 +31,7 @@ The light's name and versions.
 }
 ```
 
-`model` identifies the controller variant (which tiles it drives); it's also the mDNS TXT record `model`, and picks the controller's firmware from a release's `manifest.json`. `model_name` is its name for people. `hardware_version` is the board, named as in [borealis-hw](https://github.com/borealmicro/borealis-hw): the panel family letter and revision number (`A1` = first Aurora board). `api_version` goes up when this API changes in a way existing clients can't handle.
+`model` identifies the controller variant (which tiles it drives); it's also the mDNS TXT record `model`, and picks the controller's firmware from a release's `manifest.json`. `model_name` is its name for people. `hardware_version` is the board, named as in [borealis-hw](https://github.com/borealmicro/borealis-hw): the panel family letter and revision number (`A1` = first Aurora board, `S1` = first Shapes board). borealis-S1 reports `model` `shapes`; its firmware doesn't drive panels yet, so `tile_count` is 0 and the panel lists are empty. `api_version` goes up when this API changes in a way existing clients can't handle.
 
 `id` is the device's stable identity — its Wi-Fi MAC as 12 lower-case hex digits — also advertised as the mDNS TXT record `id`. Unlike the IP address or name it never changes, so clients should recognise a light by it.
 
@@ -87,7 +87,7 @@ Other requests wait while an upload is in progress (about 15 s on a good connect
 | 400 | `Firmware is damaged or not signed by Borealis` | Hash or signature check failed |
 | 409 | `An update is already in progress` | |
 | 409 | `An update has been installed; the controller is restarting` | Sent in the second before the restart |
-| 413 | `Image must be 288-1966080 bytes` | Empty, or larger than an OTA slot |
+| 413 | `Image must be 288-1966080 bytes` | Empty, or larger than an OTA slot (1,966,080 bytes on borealis-A1, 3,670,016 on borealis-S1) |
 
 **Releases.** Firmware is published as GitHub releases tagged `v<version>`, with notes written as in [release-notes.md](release-notes.md): the Borealis app shows them as the changelog. All models share a version and a release; each release has one image per model and a `manifest.json` that clients pick from by `model`:
 
@@ -563,7 +563,7 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 }
 ```
 
-`free_heap` is the free heap in bytes, `min_free_heap` the lowest it has been since boot, and `largest_free_block` the largest single allocation that would succeed now. Audio scenes need about 24 KB, about 14 KB of it in one block, and 20 KB left over for the network.
+`free_heap` is the free heap in bytes, `min_free_heap` the lowest it has been since boot, and `largest_free_block` the largest single allocation that would succeed now. On borealis-S1 all three include its 2 MB of external RAM. Audio scenes need about 24 KB, about 14 KB of it in one block, and 20 KB left over for the network.
 
 | Tile field | Description |
 |------------|-------------|

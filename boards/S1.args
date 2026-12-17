@@ -1,0 +1,1 @@
+-B build-S1 -DBOREALIS_BOARD=S1 -DIDF_TARGET=esp32s3 -DSDKCONFIG=build-S1/sdkconfig

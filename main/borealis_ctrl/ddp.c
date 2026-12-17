@@ -6,6 +6,7 @@
 #include "borealis_ctrl.h"
 #include <scene_engine.h>
 #include <nanoleaf_fw.h>
+#include <board.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
@@ -17,7 +18,7 @@
 
 static const char *TAG = "borealis_ddp";
 
-#define TASK_STACK      4096
+#define TASK_STACK      BOARD_STACK(4096)
 #define TASK_PRIORITY   5
 #define RX_BUF_LEN      (DDP_HEADER_LEN + DDP_TIMECODE_LEN + DDP_MAX_DATA_LEN)
 #define TX_BUF_LEN      256

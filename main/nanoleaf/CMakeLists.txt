@@ -1,6 +1,10 @@
-idf_component_register(SRCS "nanoleaf_fw.c" "nanoleaf_hw.c"
-                              "nanoleaf_protocol.c"
+if(CONFIG_BOREALIS_BOARD_S1)
+    set(srcs "nanoleaf_none.c")
+else()
+    set(srcs "nanoleaf_fw.c" "nanoleaf_hw.c" "nanoleaf_protocol.c")
+endif()
+
+idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."
                        REQUIRES driver borealis freertos
                        PRIV_REQUIRES esp_timer)
-
