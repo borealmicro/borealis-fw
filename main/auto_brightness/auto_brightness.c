@@ -14,24 +14,15 @@ static const char *TAG = "auto_brightness";
 #define NVS_KEY_CURVE    "curve"
 #define NVS_KEY_CURVE_N  "curve_n"
 
-// No visual ramp on this device's side — the tiles/light handle their own
-// fade — so this only needs to sample often enough for the debounce timing
-// below to be reasonably precise, not for smooth output.
-#define CONTROL_LOOP_INTERVAL_MS  250
+// lux_sensor_get_lux() already leaves out brief changes, so a new level can
+// be acted on as soon as it shows.
+#define CONTROL_LOOP_INTERVAL_MS  125
 
-// Debounce: lux must stay within LUX_TOLERANCE_PCT of a "candidate" level for
-// STABLE_DELAY_MS before that level is treated as real and used to compute a
-// target. Any excursion past the tolerance restarts the clock on a new
-// candidate. This is what filters out brief transients (someone walking past
-// the sensor, a cloud passing) as well as providing the lag before reacting
-// to a genuine change — both fall out of the same mechanism, since a
-// transient shorter than STABLE_DELAY_MS never survives to be committed.
+// Stay at a light level until the light differs from it by this much, so
+// noise around a step in the curve doesn't switch the lights back and forth.
 #define LUX_TOLERANCE_PCT   0.10f
-#define STABLE_DELAY_MS     3500
 
-// Once a candidate survives the stability window, only adopt it as the new
-// target if it differs from the current target by at least this much —
-// avoids recommitting to near-identical targets from residual sensor noise.
+// Leave the brightness alone if it would change by less than this.
 #define BRIGHTNESS_COMMIT_HYSTERESIS  8
 
 // Reasonable out-of-the-box shape until the user customizes it in the app's
@@ -48,13 +39,9 @@ static auto_brightness_point_t s_curve[AUTO_BRIGHTNESS_MAX_POINTS];
 static uint8_t s_curve_count = 0;
 static esp_timer_handle_t s_timer = NULL;
 
-// Debounce state — see LUX_TOLERANCE_PCT/STABLE_DELAY_MS above.
-static bool     s_have_candidate     = false;
-static float    s_candidate_lux      = 0.0f;
-static uint32_t s_candidate_since_ms = 0;
-
-// Committed target brightness — only updated once a candidate survives the
-// stability window, so brightness changes at most once per debounced event.
+// The light level acted on, and the brightness set for it.
+static bool    s_have_level        = false;
+static float   s_level_lux         = 0.0f;
 static uint8_t s_target_brightness = 0;
 static bool    s_have_target       = false;
 
@@ -176,33 +163,20 @@ static void control_loop_cb(void *arg)
     (void)arg;
     if (!s_enabled || !lux_sensor_is_present()) return;
 
-    float    lux    = lux_sensor_get_lux();
-    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
-
-    // Debounce: has lux moved past tolerance of the current candidate level?
-    if (!s_have_candidate) {
-        s_candidate_lux      = lux;
-        s_candidate_since_ms = now_ms;
-        s_have_candidate     = true;
-    } else {
-        float ref = s_candidate_lux > 1.0f ? s_candidate_lux : 1.0f;
-        if (fabsf(lux - s_candidate_lux) / ref > LUX_TOLERANCE_PCT) {
-            s_candidate_lux      = lux; // new candidate — restart the clock
-            s_candidate_since_ms = now_ms;
-        }
+    float lux = lux_sensor_get_lux();
+    if (!s_have_level || fabsf(lux - s_level_lux) > LUX_TOLERANCE_PCT * fmaxf(s_level_lux, 1.0f)) {
+        s_level_lux  = lux;
+        s_have_level = true;
     }
 
-    // Candidate hasn't survived the stability window yet — nothing to do.
-    if (now_ms - s_candidate_since_ms < STABLE_DELAY_MS) return;
-
-    uint8_t candidate_brightness = interpolate_curve(s_candidate_lux);
-    int delta = s_have_target ? (int)candidate_brightness - (int)s_target_brightness : 256;
+    uint8_t brightness = interpolate_curve(s_level_lux);
+    int delta = s_have_target ? (int)brightness - (int)s_target_brightness : 256;
     if (delta < 0) delta = -delta;
     if (delta < BRIGHTNESS_COMMIT_HYSTERESIS) return;
 
-    s_target_brightness = candidate_brightness;
-    s_have_target        = true;
-    apply_brightness(s_target_brightness); // the light handles its own fade
+    s_target_brightness = brightness;
+    s_have_target       = true;
+    apply_brightness(s_target_brightness);
 }
 
 esp_err_t auto_brightness_init(void)
@@ -221,24 +195,23 @@ esp_err_t auto_brightness_init(void)
         return err;
     }
 
-    err = esp_timer_start_periodic(s_timer, CONTROL_LOOP_INTERVAL_MS * 1000ULL);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_timer_start_periodic failed: %s", esp_err_to_name(err));
-        return err;
-    }
-
     ESP_LOGI(TAG, "Auto-brightness initialized (enabled=%d, %u curve points)",
              s_enabled, s_curve_count);
     return ESP_OK;
 }
 
+esp_err_t auto_brightness_start(void)
+{
+    if (s_timer == NULL) return ESP_ERR_INVALID_STATE;
+    return esp_timer_start_periodic(s_timer, CONTROL_LOOP_INTERVAL_MS * 1000ULL);
+}
+
 void auto_brightness_set_enabled(bool enabled)
 {
     if (enabled && !s_enabled) {
-        // Fresh start — don't let a candidate/target from a previous
-        // session (however long ago) apply immediately.
-        s_have_candidate = false;
-        s_have_target    = false;
+        // Fresh start: nothing from the last time it was on applies.
+        s_have_level  = false;
+        s_have_target = false;
     }
     s_enabled = enabled;
     save_enabled();

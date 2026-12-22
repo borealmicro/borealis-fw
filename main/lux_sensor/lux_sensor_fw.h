@@ -18,7 +18,7 @@ extern "C" {
 esp_err_t lux_sensor_init(void);
 
 /**
- * @brief Return the most recent smoothed lux reading.
+ * @brief Return the median lux of the last 2 s.
  *
  * Returns 0.0 if the sensor is not present or no reading has completed yet.
  */

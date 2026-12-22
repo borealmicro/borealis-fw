@@ -360,5 +360,7 @@ extern "C" void app_main() {
 
     wifi_state_watch();
     app_driver_light_set_defaults(light_endpoint_id);
+    if (auto_brightness_start() != ESP_OK)
+        ESP_LOGW(TAG, "Auto-brightness start failed");
     app_driver_sync_device_name();
 }

@@ -27,13 +27,20 @@ typedef struct {
 /**
  * @brief Initialize auto-brightness: load persisted settings from NVS,
  * subscribe to scene-engine state changes (to detect manual brightness
- * overrides), and start the control loop.
+ * overrides). auto_brightness_start() starts it.
  *
  * Must be called after scene_engine_init() and lux_sensor_init(). Safe to
  * call even if the lux sensor failed to init — the control loop simply
  * stays idle until lux_sensor_is_present() reports true.
  */
 esp_err_t auto_brightness_init(void);
+
+/**
+ * @brief Start following the light. Call once Matter has restored its saved
+ * brightness, which would otherwise count as a manual change and turn
+ * auto-brightness off.
+ */
+esp_err_t auto_brightness_start(void);
 
 /**
  * @brief Enable or disable auto-brightness. Persisted to NVS.

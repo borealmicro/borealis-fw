@@ -249,6 +249,8 @@ Enables/disables auto-brightness. Persisted to NVS.
 
 While enabled, brightness is driven by the ambient light sensor via the current curve (see below) instead of manual control; any manual brightness change (`POST /api/v1/lights/brightness` or Matter) automatically disables it again, the same way turning a physical dimmer takes a fixture out of "auto" mode.
 
+The brightness follows the light about a second after it changes. Changes shorter than that, such as someone walking past, are ignored.
+
 **Request**
 
 ```json

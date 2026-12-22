@@ -22,20 +22,32 @@ static const char *TAG = "lux_sensor";
 // here first if absolute lux accuracy is ever needed.
 #define VEML7700_LUX_PER_COUNT  0.0576f
 
-// Poll at ~2x the integration time so each read sees a fresh conversion.
-#define POLL_INTERVAL_MS  250
+// A little over the integration time, so each read sees a fresh conversion.
+#define POLL_INTERVAL_MS  125
 
-// Light smoothing to knock down single-sample ADC noise — kept fast
-// (settles to ~90% of a step change in ~4 samples, 1s) since auto_brightness
-// now owns the real "is this a stable, lasting change" debounce on top of
-// this. A slower alpha here would just add latency underneath that debounce
-// without doing anything the debounce doesn't already do better.
-#define LUX_EMA_ALPHA  0.5f
+// The reading is the median of the last 1.9 s. A lasting change shows after
+// about 1 s, whichever way it goes, and anything shorter (someone walking
+// past, a flash) never does.
+#define MEDIAN_SAMPLES  15
 
 static bool            s_present = false;
 static bool            s_read_failing = false; // log transitions only, not every poll
-static float           s_lux_smoothed = 0.0f;
+static uint16_t        s_samples[MEDIAN_SAMPLES]; // the newest, in a ring
+static uint32_t        s_sample_count = 0;        // ever taken
+static float           s_lux = 0.0f;
 static esp_timer_handle_t s_poll_timer = NULL;
+
+static uint16_t median(void)
+{
+    uint16_t sorted[MEDIAN_SAMPLES];
+    int n = s_sample_count < MEDIAN_SAMPLES ? (int)s_sample_count : MEDIAN_SAMPLES;
+    for (int i = 0; i < n; i++) {
+        int j = i;
+        for (; j > 0 && sorted[j - 1] > s_samples[i]; j--) sorted[j] = sorted[j - 1];
+        sorted[j] = s_samples[i];
+    }
+    return sorted[n / 2];
+}
 
 static void poll_timer_cb(void *arg)
 {
@@ -50,12 +62,10 @@ static void poll_timer_cb(void *arg)
     if (s_read_failing) ESP_LOGI(TAG, "ALS reads recovered");
     s_read_failing = false;
 
-    float lux = (float)raw * VEML7700_LUX_PER_COUNT;
-    // 32-bit-aligned float store; single writer (this timer callback), safe
-    // to read from other tasks without a lock on this single-core target —
-    // same reasoning the scene engine uses for its power/brightness flags.
-    s_lux_smoothed = s_lux_smoothed + LUX_EMA_ALPHA * (lux - s_lux_smoothed);
-    ESP_LOGD(TAG, "raw=%u lux=%.2f smoothed=%.2f", raw, lux, s_lux_smoothed);
+    s_samples[s_sample_count++ % MEDIAN_SAMPLES] = raw;
+    // An aligned float has one writer, this callback, and needs no lock.
+    s_lux = (float)median() * VEML7700_LUX_PER_COUNT;
+    ESP_LOGD(TAG, "raw=%u lux=%.2f", raw, s_lux);
 }
 
 esp_err_t lux_sensor_init(void)
@@ -95,7 +105,7 @@ esp_err_t lux_sensor_init(void)
 
 float lux_sensor_get_lux(void)
 {
-    return s_present ? s_lux_smoothed : 0.0f;
+    return s_present ? s_lux : 0.0f;
 }
 
 bool lux_sensor_is_present(void)
