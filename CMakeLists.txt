@@ -5,8 +5,8 @@ cmake_minimum_required(VERSION 3.5)
 # The firmware version, as the app, Home Assistant and Matter see it. Bump
 # it for every release: the app offers an update when a GitHub release's tag
 # (v<version>) is newer.
-set(PROJECT_VER "1.3.1")
-set(PROJECT_VER_NUMBER 5)
+set(PROJECT_VER "1.4.0")
+set(PROJECT_VER_NUMBER 6)
 
 # Which board to build for, as named in borealis-hw (borealis-<board>). A1 is
 # the default; build for another with its argument file, e.g.
