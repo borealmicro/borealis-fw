@@ -21,7 +21,7 @@ Markdown, in up to four sections, in this order. Leave out any that would be emp
 
 ## Installing
 
-Update from the Borealis app, or over USB. `borealis-fw-aurora-<version>.bin` is for Borealis for Nanoleaf Aurora (BRL-A1).
+Update from the Borealis app, or over USB. `borealis-fw-aurora-<version>.bin` is for Borealis for Nanoleaf Aurora (BRL-A1), and `borealis-fw-shapes-<version>.bin` is for Borealis for Nanoleaf Shapes.
 ```
 
 The app shows **What's new** and **Fixes**, and any other section, but hides **For developers** and **Installing**. It matches those two headings by name, ignoring case.
@@ -38,6 +38,7 @@ Images, tables, HTML and nested lists aren't rendered, so keep them in **For dev
 
 ## Style
 
+- Every model shares the same notes. When something is only for one, say which ("Borealis for Nanoleaf Shapes: …").
 - Plain and concise, with Canadian spelling (colour, labelled), as on the website.
 - In the sections the app shows, no API paths, ports or file names. Say what changed for the person using the lights.
 - Use only facts the firmware confirms. Don't promise dates or features.
