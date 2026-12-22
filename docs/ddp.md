@@ -1,6 +1,6 @@
 # Borealis DDP (realtime streaming)
 
-The controller receives [DDP (Distributed Display Protocol)](http://www.3waylabs.com/ddp/) on **UDP port 4048**, so lighting software such as xLights and LedFx can drive the panels frame by frame. Each panel is one RGB pixel.
+The controller receives [DDP (Distributed Display Protocol)](http://www.3waylabs.com/ddp/) on **UDP port 4048**, over IPv4 or IPv6, so lighting software such as xLights and LedFx can drive the panels frame by frame. Each panel is one RGB pixel.
 
 ## Setting up a sender
 

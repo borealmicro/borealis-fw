@@ -50,7 +50,7 @@ static uint32_t now_ms(void)
 // ---------------------------------------------------------------------------
 
 static void handle_query(int sock, const ddp_packet_t *p,
-                         const struct sockaddr_in *from, socklen_t from_len)
+                         const struct sockaddr *from, socklen_t from_len)
 {
     char json[192];
     if (p->id == DDP_ID_STATUS) {
@@ -66,7 +66,18 @@ static void handle_query(int sock, const ddp_packet_t *p,
 
     uint8_t tx[TX_BUF_LEN];
     size_t len = ddp_build_reply(p->id, json, tx, sizeof(tx));
-    if (len > 0) sendto(sock, tx, len, 0, (const struct sockaddr *)from, from_len);
+    if (len > 0) sendto(sock, tx, len, 0, from, from_len);
+}
+
+// Say why a sender's packets don't show, at most once every few seconds.
+static void log_ignored(const uint8_t *pkt, int n)
+{
+    static uint32_t last_ms = 0;
+    uint32_t now = now_ms();
+    if (n < DDP_HEADER_LEN || (last_ms != 0 && now - last_ms < 5000)) return;
+    last_ms = now;
+    ESP_LOGW(TAG, "Ignored a packet: %d bytes, flags %02x, type %02x, id %u, length %u",
+             n, pkt[0], pkt[2], pkt[3], (unsigned)(pkt[8] << 8 | pkt[9]));
 }
 
 static void handle_data(const ddp_packet_t *p)
@@ -77,6 +88,8 @@ static void handle_data(const ddp_packet_t *p)
     if (!s_have_data || now - s_last_data_ms > SCENE_REALTIME_TIMEOUT_MS) {
         memset(s_frame, 0, sizeof(s_frame));
         s_seen_push = false;
+        ESP_LOGI(TAG, "Stream started: %u bytes at %u%s", (unsigned)p->len,
+                 (unsigned)p->offset, p->rgbw ? ", RGBW" : "");
     }
     s_have_data    = true;
     s_last_data_ms = now;
@@ -110,17 +123,22 @@ static void ddp_task(void *arg)
 {
     (void)arg;
 
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    // One socket for IPv4 and IPv6: apps that find the controller by mDNS,
+    // such as iLightShow, may stream to its IPv6 address.
+    int sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
     if (sock < 0) {
         ESP_LOGE(TAG, "socket() failed: errno %d", errno);
         vTaskDelete(NULL);
         return;
     }
 
-    struct sockaddr_in bind_addr = {
-        .sin_family      = AF_INET,
-        .sin_addr.s_addr = htonl(INADDR_ANY), // also receives xLights' broadcast sync
-        .sin_port        = htons(DDP_PORT),
+    int v6_only = 0;
+    setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, &v6_only, sizeof(v6_only));
+
+    struct sockaddr_in6 bind_addr = {
+        .sin6_family = AF_INET6,
+        .sin6_addr   = IN6ADDR_ANY_INIT, // also receives xLights' broadcast sync
+        .sin6_port   = htons(DDP_PORT),
     };
     if (bind(sock, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) < 0) {
         ESP_LOGE(TAG, "bind() failed: errno %d", errno);
@@ -135,7 +153,7 @@ static void ddp_task(void *arg)
     ESP_LOGI(TAG, "Listening for DDP on UDP port %d", DDP_PORT);
 
     while (true) {
-        struct sockaddr_in from = {0};
+        struct sockaddr_storage from = {0};
         socklen_t from_len = sizeof(from);
         int n = recvfrom(sock, s_rx, sizeof(s_rx), 0, (struct sockaddr *)&from, &from_len);
 
@@ -143,8 +161,8 @@ static void ddp_task(void *arg)
             ddp_packet_t p;
             switch (ddp_parse(s_rx, (size_t)n, &p)) {
             case DDP_PACKET_DATA:  handle_data(&p); break;
-            case DDP_PACKET_QUERY: handle_query(sock, &p, &from, from_len); break;
-            default: break;
+            case DDP_PACKET_QUERY: handle_query(sock, &p, (struct sockaddr *)&from, from_len); break;
+            default: log_ignored(s_rx, n); break;
             }
         }
 
