@@ -53,8 +53,9 @@ cJSON *wled_compat_get_json(const char *uri);
 
 /**
  * @brief Apply a WLED state object sent by a client: "on", "bri" and the
- *        first segment's first colour. A colour replaces the running scene.
- *        Other fields (effects, palettes, presets) are ignored.
+ *        first segment's effect and first colour. Effects are our scenes,
+ *        and effect 0 or a colour stops the running one. Other fields
+ *        (palettes, presets, effect settings) are ignored.
  */
 void wled_compat_apply_state(const cJSON *state);
 

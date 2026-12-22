@@ -8,6 +8,7 @@
 #include "wled_ws.h"
 #include <nanoleaf_fw.h>
 #include <scene_engine.h>
+#include <scene_registry.h>
 #include <esp_log.h>
 #include <esp_netif.h>
 #include <esp_system.h>
@@ -151,7 +152,44 @@ void wled_compat_name_changed(void)
 // JSON API
 // ---------------------------------------------------------------------------
 
-// One segment covering every panel, showing a solid colour.
+// Scenes are WLED's effects. Effect 0 is "Solid", the direct colour; the
+// scenes follow in registry order, so effect n is the nth scene.
+
+typedef struct {
+    uint32_t scene_id;
+    int      effect;
+    int      count;
+} effect_lookup_t;
+
+static void find_effect_cb(const scene_t *scene, void *user)
+{
+    effect_lookup_t *l = user;
+    l->count++;
+    if (scene->scene_id == l->scene_id) l->effect = l->count;
+}
+
+static void find_scene_cb(const scene_t *scene, void *user)
+{
+    effect_lookup_t *l = user;
+    if (++l->count == l->effect) l->scene_id = scene->scene_id;
+}
+
+static int active_effect(void)
+{
+    effect_lookup_t l = { .scene_id = scene_engine_get_active_id() };
+    if (l.scene_id != 0) scene_registry_foreach(find_effect_cb, &l);
+    return l.effect;
+}
+
+// The scene that is effect n, or 0 if there isn't one.
+static uint32_t effect_scene(int effect)
+{
+    effect_lookup_t l = { .effect = effect };
+    if (effect > 0) scene_registry_foreach(find_scene_cb, &l);
+    return l.scene_id;
+}
+
+// One segment covering every panel.
 static cJSON *segment_json(void)
 {
     int count = nanoleaf_get_network()->count;
@@ -179,7 +217,7 @@ static cJSON *segment_json(void)
         cJSON_AddItemToArray(col, c);
     }
     cJSON_AddNumberToObject(seg, "lc",    1); // light capabilities: RGB only
-    cJSON_AddNumberToObject(seg, "fx",    0);
+    cJSON_AddNumberToObject(seg, "fx",    active_effect());
     cJSON_AddNumberToObject(seg, "sx",    128);
     cJSON_AddNumberToObject(seg, "ix",    128);
     cJSON_AddNumberToObject(seg, "pal",   0);
@@ -253,7 +291,7 @@ static cJSON *info_json(void)
     cJSON_AddStringToObject(root, "lm",        streaming ? "DDP" : "");
     cJSON_AddStringToObject(root, "lip",       "");
     cJSON_AddNumberToObject(root, "ws",        wled_ws_client_count());
-    cJSON_AddNumberToObject(root, "fxcount",   1);
+    cJSON_AddNumberToObject(root, "fxcount",   1 + scene_registry_count());
     cJSON_AddNumberToObject(root, "palcount",  1);
     cJSON_AddNumberToObject(root, "cpalcount", 0);
 
@@ -351,8 +389,19 @@ void wled_compat_apply_state(const cJSON *state)
 {
     const cJSON *seg = find_segment(state);
     uint8_t rgb[3];
-    if (parse_colour(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(seg, "col"), 0), rgb)) {
+    bool colour = parse_colour(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(seg, "col"), 0), rgb);
+    const cJSON *fx = cJSON_GetObjectItemCaseSensitive(seg, "fx");
+    int effect = cJSON_IsNumber(fx) ? fx->valueint : -1;
+    uint32_t scene_id = effect_scene(effect);
+    // Scenes have their own colours, so a colour sent along with an effect
+    // is ignored, unless that effect is already running: then only the
+    // colour is new, and like any colour it stops the scene.
+    if (scene_id != 0 && !(colour && scene_id == scene_engine_get_active_id())) {
+        scene_engine_activate(scene_id);
+    } else if (colour) {
         scene_engine_set_color(rgb[0], rgb[1], rgb[2]);
+    } else if (effect == 0 && scene_engine_get_active_id() != 0) {
+        scene_engine_deactivate();
     }
     const cJSON *bri = cJSON_GetObjectItemCaseSensitive(state, "bri");
     if (cJSON_IsNumber(bri) && bri->valueint >= 1 && bri->valueint <= 255) {
@@ -368,7 +417,35 @@ void wled_compat_apply_state(const cJSON *state)
     }
 }
 
-// A list of one name: the only effect or palette.
+static void effect_name_cb(const scene_t *scene, void *user)
+{
+    cJSON_AddItemToArray(user, cJSON_CreateString(scene->name));
+}
+
+static cJSON *effects_json(void)
+{
+    cJSON *arr = cJSON_CreateArray();
+    cJSON_AddItemToArray(arr, cJSON_CreateString("Solid"));
+    scene_registry_foreach(effect_name_cb, arr);
+    return arr;
+}
+
+static void effect_data_cb(const scene_t *scene, void *user)
+{
+    (void)scene;
+    cJSON_AddItemToArray(user, cJSON_CreateString(""));
+}
+
+// The settings each effect has in WLED: none.
+static cJSON *fxdata_json(void)
+{
+    cJSON *arr = cJSON_CreateArray();
+    cJSON_AddItemToArray(arr, cJSON_CreateString(""));
+    scene_registry_foreach(effect_data_cb, arr);
+    return arr;
+}
+
+// A list of one name: the only palette.
 static cJSON *names_json(const char *name)
 {
     cJSON *arr = cJSON_CreateArray();
@@ -388,9 +465,9 @@ cJSON *wled_compat_get_json(const char *uri)
     if (strcmp(path, "/json/info")  == 0) return info_json();
     if (strcmp(path, "/json/state") == 0) return state_json();
     if (strcmp(path, "/json/cfg")   == 0) return cfg_json();
-    if (strcmp(path, "/json/eff") == 0 || strcmp(path, "/json/effects")  == 0) return names_json("Solid");
+    if (strcmp(path, "/json/eff") == 0 || strcmp(path, "/json/effects")  == 0) return effects_json();
     if (strcmp(path, "/json/pal") == 0 || strcmp(path, "/json/palettes") == 0) return names_json("Default");
-    if (strcmp(path, "/json/fxdata") == 0) return names_json(""); // the effect has no settings
+    if (strcmp(path, "/json/fxdata") == 0) return fxdata_json();
     if (strcmp(path, "/presets.json") == 0) { // none; slot 0 is always empty
         cJSON *presets = cJSON_CreateObject();
         cJSON_AddObjectToObject(presets, "0");
@@ -403,7 +480,7 @@ cJSON *wled_compat_get_json(const char *uri)
     cJSON_AddItemToObject(root, "state", state_json());
     cJSON_AddItemToObject(root, "info",  info_json());
     if (all) {
-        cJSON_AddItemToObject(root, "effects",  names_json("Solid"));
+        cJSON_AddItemToObject(root, "effects",  effects_json());
         cJSON_AddItemToObject(root, "palettes", names_json("Default"));
     }
     return root;
