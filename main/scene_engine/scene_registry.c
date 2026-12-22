@@ -13,6 +13,7 @@ static const char *TAG = "scene_registry";
 #define NVS_KEY_NEXT_ID      "nid"
 #define NVS_KEY_IDS          "ids"       // blob: uint32_t[]
 #define NVS_SCENE_KEY_PREFIX "s"         // scene key = "s" + decimal ID (≤ 15 chars)
+#define NVS_PAINTING_KEY_PREFIX "p"      // its painting, if any: scene_painted_panel_t[]
 
 // -------------------------------------------------------------------------
 // Internal state
@@ -82,6 +83,26 @@ static esp_err_t nvs_delete_scene(nvs_handle_t h, uint32_t scene_id)
     return nvs_erase_key(h, key);
 }
 
+static void nvs_painting_key(uint32_t scene_id, char *key_out, size_t key_max)
+{
+    snprintf(key_out, key_max, "%s%lu", NVS_PAINTING_KEY_PREFIX, (unsigned long)scene_id);
+}
+
+// Save the scene's painting, or drop one it no longer uses. NULL keeps it.
+static esp_err_t nvs_save_painting(nvs_handle_t h, const scene_t *s,
+                                   const scene_painted_panel_t *painting, size_t count)
+{
+    char key[16];
+    nvs_painting_key(s->scene_id, key, sizeof(key));
+    const scene_engine_desc_t *eng = scene_engine_find_engine(s->engine_type);
+    if (eng == NULL || !eng->per_panel) {
+        esp_err_t err = nvs_erase_key(h, key);
+        return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+    }
+    if (painting == NULL) return ESP_OK;
+    return nvs_set_blob(h, key, painting, count * sizeof(*painting));
+}
+
 // Persist the list of user scene IDs and the next-ID counter.
 static esp_err_t nvs_save_id_list(nvs_handle_t h)
 {
@@ -134,12 +155,6 @@ static void registry_remove_idx(int idx)
 #define PB(n, v)           { .name = (n), .type = PARAM_BOOL,  .value = { .b = (v) } }
 
 static const scene_t k_builtins[] = {
-    {
-        .scene_id = 1, .name = "Static White", .engine_type = "static",
-        .builtin = true,
-        .palette = { RGB(255, 240, 200) },                  // warm white
-        .palette_count = 1,
-    },
     {
         .scene_id = 2, .name = "Rainbow Wave", .engine_type = "gradient_wave",
         .builtin = true,
@@ -331,7 +346,8 @@ esp_err_t scene_registry_init(void)
     return ESP_OK;
 }
 
-esp_err_t scene_registry_register_user(scene_t *scene)
+esp_err_t scene_registry_register_user(scene_t *scene, const scene_painted_panel_t *painting,
+                                       size_t painting_count)
 {
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(200)) != pdTRUE)
         return ESP_ERR_TIMEOUT;
@@ -361,11 +377,14 @@ esp_err_t scene_registry_register_user(scene_t *scene)
     // Persist to NVS
     nvs_handle_t h;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
-    if (err == ESP_OK) {
+    const bool opened = err == ESP_OK;
+    if (opened) {
         err = nvs_save_scene(h, scene);
         if (err == ESP_OK) err = nvs_save_id_list(h);
+        // Last, as it's the largest and so the likeliest not to fit. If it
+        // fails, the old painting is still there.
+        if (err == ESP_OK) err = nvs_save_painting(h, scene, painting, painting_count);
         if (err == ESP_OK) err = nvs_commit(h);
-        nvs_close(h);
     }
     if (err != ESP_OK) {
         // Undo, so what the API reports matches what survives a restart.
@@ -373,7 +392,14 @@ esp_err_t scene_registry_register_user(scene_t *scene)
                  esp_err_to_name(err));
         if (added) registry_remove_idx((int)(slot - s_registry.scenes));
         else       *slot = previous;
+        if (opened) {
+            if (added) nvs_delete_scene(h, scene->scene_id);
+            else       nvs_save_scene(h, &previous);
+            nvs_save_id_list(h);
+            nvs_commit(h);
+        }
     }
+    if (opened) nvs_close(h);
 
     xSemaphoreGive(s_mutex);
     return err;
@@ -405,6 +431,9 @@ esp_err_t scene_registry_delete(uint32_t scene_id)
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &h);
     if (err == ESP_OK) {
         nvs_delete_scene(h, scene_id);
+        char painting_key[16];
+        nvs_painting_key(scene_id, painting_key, sizeof(painting_key));
+        nvs_erase_key(h, painting_key); // most scenes have none
         err = nvs_save_id_list(h);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
@@ -441,6 +470,23 @@ esp_err_t scene_registry_get(uint32_t scene_id, scene_t *out)
     if (s) *out = *s;
     xSemaphoreGive(s_mutex);
     return s ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+size_t scene_registry_get_painting(uint32_t scene_id, scene_painted_panel_t *out, size_t max)
+{
+    char key[16];
+    nvs_painting_key(scene_id, key, sizeof(key));
+
+    nvs_handle_t h;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return 0;
+    size_t size = max * sizeof(*out);
+    esp_err_t err = nvs_get_blob(h, key, out, &size);
+    nvs_close(h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Scene %lu: no painting: %s", (unsigned long)scene_id, esp_err_to_name(err));
+        return 0;
+    }
+    return size / sizeof(*out);
 }
 
 uint32_t scene_registry_count(void)

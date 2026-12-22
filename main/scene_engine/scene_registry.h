@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "scene_engine.h"
+#include "scene_painting.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,8 +35,12 @@ esp_err_t scene_registry_init(void);
  * Returns ESP_ERR_NO_MEM if the registry is full, or the NVS error if the
  * scene couldn't be saved (e.g. ESP_ERR_NVS_NOT_ENOUGH_SPACE); the registry
  * is then left unchanged.
+ *
+ * `painting` is the panel colours of a scene whose engine is per_panel. NULL
+ * keeps the ones the scene already has. A scene of any other engine has none.
  */
-esp_err_t scene_registry_register_user(scene_t *scene);
+esp_err_t scene_registry_register_user(scene_t *scene, const scene_painted_panel_t *painting,
+                                       size_t painting_count);
 
 /**
  * @brief Delete a user scene by ID.
@@ -65,6 +70,14 @@ const scene_t *scene_registry_find(uint32_t scene_id);
  * @return ESP_OK, or ESP_ERR_NOT_FOUND (or ESP_ERR_TIMEOUT).
  */
 esp_err_t scene_registry_get(uint32_t scene_id, scene_t *out);
+
+/**
+ * @brief Read a scene's painting into out (at most max panels). It's only in
+ *        NVS, not kept in memory.
+ *
+ * @return The number of panels, 0 if the scene has no painting.
+ */
+size_t scene_registry_get_painting(uint32_t scene_id, scene_painted_panel_t *out, size_t max);
 
 /**
  * @brief Return the total number of registered scenes.

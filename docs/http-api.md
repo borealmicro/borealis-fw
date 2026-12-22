@@ -325,17 +325,9 @@ Returns all registered scenes and the currently active scene ID.
 
 ```json
 {
-  "count": 7,
+  "count": 8,
   "active_scene_id": 2,
   "scenes": [
-    {
-      "scene_id": 1,
-      "name": "Static White",
-      "engine_type": "static",
-      "builtin": true,
-      "palette": ["#FFF0C8"],
-      "parameters": {}
-    },
     {
       "scene_id": 2,
       "name": "Rainbow Wave",
@@ -348,6 +340,14 @@ Returns all registered scenes and the currently active scene ID.
         "scale": 1.0,
         "direction_deg": 0.0
       }
+    },
+    {
+      "scene_id": 4,
+      "name": "Fireplace",
+      "engine_type": "fireplace",
+      "builtin": true,
+      "palette": ["#000000", "#B40A00", "#FF5000", "#FFC800", "#FFFFC8"],
+      "parameters": { "speed": 1.0 }
     }
   ]
 }
@@ -359,7 +359,7 @@ Returns all registered scenes and the currently active scene ID.
 
 Returns the full definition of a single scene.
 
-**Response** — same shape as a single entry in the `scenes` array above. The `active` field is only present (and always `true`) when this scene is the currently active one; it is omitted for inactive scenes.
+**Response** — same shape as a single entry in the `scenes` array above, plus `pixels` for a [painting](#paintings). The `active` field is only present (and always `true`) when this scene is the currently active one; it is omitted for inactive scenes.
 
 **Errors**
 
@@ -419,6 +419,7 @@ Creates a new user scene. The assigned `scene_id` (≥ 1000) is returned in the 
 | `name` | string | yes | 1–31 chars |
 | `engine_type` | string | yes | One of the engines from [`GET /api/v1/engines`](#get-apiv1engines) |
 | `palette` | array of `"#RRGGBB"` strings | no | Size must be within the engine's `palette.min`–`palette.max`. Defaults to the engine's `palette.default` |
+| `pixels` | string | for paintings | The colour of each panel, see [Paintings](#paintings). Only for engines with `per_panel` |
 | `parameters` | object | no | Name → value, validated against the engine's `parameters`: known names only, `bool` values as `true`/`false`, `int` values whole, numbers within `min`–`max`. Values equal to the default are not stored, and at most 8 may differ from their defaults |
 
 **Response** — `201 Created`, full scene object with assigned `scene_id`. `parameters` lists only the values that differ from the engine's defaults.
@@ -429,12 +430,37 @@ Creates a new user scene. The assigned `scene_id` (≥ 1000) is returned in the 
 |--------|-----------------|--------|
 | 400 | `Missing 'name'` | Required field absent |
 | 400 | `Unknown engine_type (see GET /api/v1/engines)` | Not a supported engine |
-| 400 | `'palette' must have 1-1 colours for engine 'static'` | Palette size outside the engine's range, or a malformed colour |
+| 400 | `'palette' must have 2-8 colours for engine 'gradient_wave'` | Palette size outside the engine's range, or a malformed colour |
 | 400 | `Unknown parameter 'bogus' for engine 'audio_pulse'` | Parameter the engine doesn't have |
 | 400 | `Parameter 'level_weight' must be between 0 and 1` | Out of range, wrong type, or a fraction for an `int` |
+| 400 | `Engine 'painted' needs 'pixels'` | A painting without its colours |
+| 409 | `'pixels' has 9 panels, but the layout has 10; read it again` | Panels were added or removed since the client read the layout |
 | 507 | `Scene registry full` | 10 user scene limit reached |
 | 507 | `Not enough storage to save the scene` | Flash storage is full; the scene was not created |
 | 500 | `Saving the scene failed` | Writing to flash failed; the scene was not created |
+
+---
+
+#### Paintings
+
+A scene with the `painted` engine gives each panel a colour of its own:
+
+```json
+{
+  "name": "Stripes",
+  "engine_type": "painted",
+  "palette": ["#FF0000", "#0000FF"],
+  "pixels": "FF00000000FFFF0000"
+}
+```
+
+`pixels` is `RRGGBB` for each panel, without separators, in the order of [`GET /api/v1/layout`](#get-apiv1layout), which is also the order of a [DDP](ddp.md) stream. So a client can stream a painting while it's being made, then save the same colours. `000000` is off.
+
+The controller remembers colours by the panels' positions. When the layout changes, a panel gets the colour of the nearest painted one, and `pixels` reads back matched to the panels there are now. Positions are relative to the panel the controller is on, so moving the controller to another panel moves the painting. A panel without a known position stays off.
+
+`palette` isn't drawn: it stands for the painting wherever only a palette is shown, such as scene lists. Left out, it's the first 8 different colours in `pixels`.
+
+`pixels` is returned by `POST`, `PUT` and `GET /api/v1/scenes/{id}`, but not in the scene list. A `PUT` without `pixels` keeps the painting.
 
 ---
 
@@ -674,6 +700,7 @@ Every engine, with how it uses the palette and every parameter it takes.
 | `engine_type` | Stable ID, stored in scenes |
 | `name`, `description` | For display |
 | `uses_audio` | The microphone runs while a scene with this engine is active |
+| `per_panel` | Present (`true`) if scenes with this engine are [paintings](#paintings), which need `pixels`. Make them in a painter rather than a scene editor |
 | `palette.min`, `palette.max` | Allowed palette sizes |
 | `palette.hint` | How the engine uses the palette, for display |
 | `palette.default` | Palette used when a scene is created without one |
@@ -682,7 +709,7 @@ Every engine, with how it uses the palette and every parameter it takes.
 | `parameters[].min`, `max`, `step`, `unit` | Numbers only: allowed range, a suggested UI step, and a display unit (`"s"`, `"Hz"`, `"°"`, `"/s"`, or `""`) |
 | `parameters[].percent` | Present (`true`) on brightness parameters. The value is still stored and sent as `min`–`max` (0–255); clients show it as a percentage of `max` |
 
-Current engines: `static`, `gradient_wave`, `fireplace`, `sparkle`, `pulse`, `audio_pulse`, `audio_ripple`, `audio_spectrum`. Parameters, defaults and ranges are declared once per engine in `main/scene_engine/effects/effect_<engine>.c` and served from there.
+Current engines: `gradient_wave`, `fireplace`, `sparkle`, `pulse`, `painted`, `audio_pulse`, `audio_ripple`, `audio_spectrum`. Parameters, defaults and ranges are declared once per engine in `main/scene_engine/effects/effect_<engine>.c` and served from there.
 
 Per-scene brightness parameters set the effect's own output level; the global brightness from `POST /api/v1/lights/brightness` is multiplied on top.
 
@@ -700,7 +727,6 @@ Per-scene brightness parameters set the effect's own output level; the global br
 
 | ID | Name | Engine |
 |----|------|--------|
-| 1 | Static White | `static` |
 | 2 | Rainbow Wave | `gradient_wave` |
 | 3 | Aurora | `gradient_wave` |
 | 4 | Fireplace | `fireplace` |

@@ -361,6 +361,155 @@ static bool apply_scene_json(const cJSON *root, scene_t *s, char *err, size_t er
     return true;
 }
 
+// What the panel lists are sent from, and paintings matched to. The panels are
+// copied, so slow clients don't hold up the lights and a list never mixes two
+// layouts.
+typedef struct {
+    json_stream_t      out;
+    nanoleaf_network_t net;
+    uint16_t           order[NANOLEAF_MAX_TILES];
+} panel_list_t;
+
+static panel_list_t *panel_list_new(void)
+{
+    panel_list_t *list = malloc(sizeof(*list));
+    if (list == NULL) return NULL;
+    // On borealis-A1 discovery can hold the lock for seconds; answer anyway.
+    bool locked = nanoleaf_tile_lock();
+    list->net = *nanoleaf_get_network();
+    if (locked) nanoleaf_tile_unlock();
+    return list;
+}
+
+// Fill list->order with the panels in pixel order. False if out of memory.
+static bool panel_list_sort(panel_list_t *list)
+{
+    return scene_engine_pixel_order(&list->net, list->order, NANOLEAF_MAX_TILES) == list->net.count;
+}
+
+// -------------------------------------------------------------------------
+// Paintings: `pixels`, "RRGGBB" for each panel in pixel order
+// -------------------------------------------------------------------------
+
+typedef struct {
+    scene_painted_panel_t *panels; // NULL: no `pixels` sent. free() it
+    size_t                 count;
+} painting_t;
+
+static bool parse_hex(const char *hex, uint8_t *out, size_t bytes)
+{
+    for (size_t i = 0; i < bytes * 2; i++) {
+        char c = hex[i];
+        int  v = c >= '0' && c <= '9' ? c - '0'
+               : c >= 'a' && c <= 'f' ? c - 'a' + 10
+               : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (v < 0) return false;
+        out[i / 2] = (uint8_t)(i % 2 == 0 ? v << 4 : out[i / 2] | v);
+    }
+    return true;
+}
+
+// Read `pixels` for scene s, which has its new engine but not yet a saved
+// painting if `is_new`. Without a `palette`, the first different colours
+// become it. Returns 0, or the HTTP status to fail with and a message in err.
+static int parse_pixels(const cJSON *root, scene_t *s, bool is_new, painting_t *out,
+                        char *err, size_t err_len)
+{
+    const scene_engine_desc_t *eng = scene_engine_find_engine(s->engine_type);
+    const cJSON *pixels = cJSON_GetObjectItemCaseSensitive(root, "pixels");
+    if (!eng->per_panel) {
+        if (pixels == NULL) return 0;
+        snprintf(err, err_len, "Engine '%s' doesn't take 'pixels'", eng->engine_type);
+        return 400;
+    }
+    if (pixels == NULL) {
+        if (!is_new) return 0;
+        snprintf(err, err_len, "Engine '%s' needs 'pixels'", eng->engine_type);
+        return 400;
+    }
+    size_t len = cJSON_IsString(pixels) ? strlen(pixels->valuestring) : 0;
+    if (len == 0 || len % 6 != 0) {
+        snprintf(err, err_len, "'pixels' must be \"RRGGBB\" for each panel");
+        return 400;
+    }
+
+    panel_list_t *list = panel_list_new();
+    if (list == NULL || !panel_list_sort(list)) {
+        free(list);
+        snprintf(err, err_len, "Out of memory");
+        return 500;
+    }
+    size_t count = list->net.count;
+    if (len / 6 != count) {
+        free(list);
+        snprintf(err, err_len, "'pixels' has %u panels, but the layout has %u; read it again",
+                 (unsigned)(len / 6), (unsigned)count);
+        return 409;
+    }
+
+    scene_painted_panel_t *panels = malloc(count * sizeof(*panels));
+    if (panels == NULL) {
+        free(list);
+        snprintf(err, err_len, "Out of memory");
+        return 500;
+    }
+    bool   own_palette = cJSON_GetObjectItemCaseSensitive(root, "palette") == NULL;
+    size_t n = 0;
+    if (own_palette) s->palette_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint8_t rgb[4] = {0}; // as a palette entry
+        if (!parse_hex(&pixels->valuestring[i * 6], rgb, 3)) {
+            free(panels);
+            free(list);
+            snprintf(err, err_len, "'pixels' must be \"RRGGBB\" for each panel");
+            return 400;
+        }
+        if (own_palette && s->palette_count < eng->palette_max) {
+            int j = 0;
+            while (j < s->palette_count && memcmp(s->palette[j], rgb, 4) != 0) j++;
+            if (j == s->palette_count) memcpy(s->palette[s->palette_count++], rgb, 4);
+        }
+        // A panel without a position has nothing to be remembered by.
+        const nanoleaf_tile_t *t = &list->net.tiles[list->order[i]];
+        if (t->positioned) panels[n++] = scene_painting_entry(t->x, t->y, rgb);
+    }
+    free(list);
+    if (n == 0) {
+        free(panels);
+        snprintf(err, err_len, "The layout has no panels with a known position");
+        return 409;
+    }
+    out->panels = panels;
+    out->count  = n;
+    return 0;
+}
+
+// Add a painted scene's `pixels`, matched to the panels there are now. Left
+// out if there's no painting, or not enough memory for it.
+static void add_pixels(cJSON *obj, const scene_t *s)
+{
+    const scene_engine_desc_t *eng = scene_engine_find_engine(s->engine_type);
+    if (eng == NULL || !eng->per_panel) return;
+
+    scene_painted_panel_t *panels = malloc(NANOLEAF_MAX_TILES * sizeof(*panels));
+    size_t painted = panels != NULL ? scene_registry_get_painting(s->scene_id, panels, NANOLEAF_MAX_TILES) : 0;
+    panel_list_t *list = painted > 0 ? panel_list_new() : NULL;
+    char *text = list != NULL && panel_list_sort(list) ? malloc(list->net.count * 6 + 1) : NULL;
+    if (text != NULL) {
+        text[0] = '\0';
+        for (size_t i = 0; i < list->net.count; i++) {
+            const nanoleaf_tile_t *t = &list->net.tiles[list->order[i]];
+            uint8_t rgb[3] = {0};
+            if (t->positioned) scene_painting_color_at(panels, painted, t->x, t->y, rgb);
+            snprintf(&text[i * 6], 7, "%02X%02X%02X", rgb[0], rgb[1], rgb[2]);
+        }
+        cJSON_AddStringToObject(obj, "pixels", text);
+    }
+    free(text);
+    free(list);
+    free(panels);
+}
+
 // -------------------------------------------------------------------------
 // Foreach accumulator for GET /api/v1/scenes
 // -------------------------------------------------------------------------
@@ -407,6 +556,7 @@ static esp_err_t handler_get_scene(httpd_req_t *req, uint32_t scene_id)
     if (s == NULL) return send_error(req, 404, "Scene not found");
 
     cJSON *obj = scene_to_json(s);
+    add_pixels(obj, s);
     if (s->scene_id == scene_engine_get_active_id())
         cJSON_AddBoolToObject(obj, "active", true);
 
@@ -459,14 +609,18 @@ static esp_err_t handler_create_scene(httpd_req_t *req)
     bool ok = cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "name"))
                   ? apply_scene_json(root, &s, err, sizeof(err))
                   : (snprintf(err, sizeof(err), "Missing 'name'"), false);
+    painting_t painting = {0};
+    int status = ok ? parse_pixels(root, &s, true, &painting, err, sizeof(err)) : 400;
     cJSON_Delete(root);
-    if (!ok) return send_error(req, 400, err);
+    if (status != 0) return send_error(req, status, err);
 
-    esp_err_t reg = scene_registry_register_user(&s);
+    esp_err_t reg = scene_registry_register_user(&s, painting.panels, painting.count);
+    free(painting.panels);
     if (reg == ESP_ERR_NO_MEM) return send_error(req, 507, "Scene registry full");
     if (reg != ESP_OK)         return send_scene_save_error(req, reg);
 
     cJSON *resp = scene_to_json(&s);
+    add_pixels(resp, &s);
     esp_err_t send_err = send_json(req, resp, 201);
     cJSON_Delete(resp);
     return send_err;
@@ -482,21 +636,27 @@ static esp_err_t handler_update_scene(httpd_req_t *req, uint32_t scene_id)
         return send_error(req, 403, "Built-in scenes are read-only; create a copy to customise");
     }
     scene_t s = *found;
+    const scene_engine_desc_t *old_engine = scene_engine_find_engine(s.engine_type);
+    bool was_painted = old_engine != NULL && old_engine->per_panel;
 
     cJSON *root = read_json_body(req);
     if (root == NULL) return send_error(req, 400, BAD_BODY);
     char err[96] = "";
     bool ok = apply_scene_json(root, &s, err, sizeof(err));
+    painting_t painting = {0};
+    int status = ok ? parse_pixels(root, &s, !was_painted, &painting, err, sizeof(err)) : 400;
     cJSON_Delete(root);
-    if (!ok) return send_error(req, 400, err);
+    if (status != 0) return send_error(req, status, err);
 
-    esp_err_t reg = scene_registry_register_user(&s);
+    esp_err_t reg = scene_registry_register_user(&s, painting.panels, painting.count);
+    free(painting.panels);
     if (reg != ESP_OK) return send_scene_save_error(req, reg);
 
     // Pick up the changes if the scene is running.
     if (scene_engine_get_active_id() == scene_id) scene_engine_activate(scene_id);
 
     cJSON *resp = scene_to_json(&s);
+    add_pixels(resp, &s);
     if (scene_engine_get_active_id() == scene_id) cJSON_AddBoolToObject(resp, "active", true);
     esp_err_t send_err = send_json(req, resp, 200);
     cJSON_Delete(resp);
@@ -514,6 +674,7 @@ static cJSON *engine_to_json(const scene_engine_desc_t *e)
     cJSON_AddStringToObject(obj, "name",        e->name);
     cJSON_AddStringToObject(obj, "description", e->description);
     cJSON_AddBoolToObject  (obj, "uses_audio",  e->uses_audio);
+    if (e->per_panel) cJSON_AddBoolToObject(obj, "per_panel", true);
 
     cJSON *pal = cJSON_AddObjectToObject(obj, "palette");
     cJSON_AddNumberToObject(pal, "min",  e->palette_min);
@@ -592,25 +753,6 @@ static esp_err_t handler_delete_scene(httpd_req_t *req, uint32_t scene_id)
     esp_err_t send_err = send_json(req, resp, 200);
     cJSON_Delete(resp);
     return send_err;
-}
-
-// What the panel lists are sent from. The panels are copied, so slow clients
-// don't hold up the lights and a list never mixes two layouts.
-typedef struct {
-    json_stream_t      out;
-    nanoleaf_network_t net;
-    uint16_t           order[NANOLEAF_MAX_TILES];
-} panel_list_t;
-
-static panel_list_t *panel_list_new(void)
-{
-    panel_list_t *list = malloc(sizeof(*list));
-    if (list == NULL) return NULL;
-    // On borealis-A1 discovery can hold the lock for seconds; answer anyway.
-    bool locked = nanoleaf_tile_lock();
-    list->net = *nanoleaf_get_network();
-    if (locked) nanoleaf_tile_unlock();
-    return list;
 }
 
 // The fields both lists have.
@@ -964,11 +1106,11 @@ static esp_err_t handler_get_layout(httpd_req_t *req)
 {
     panel_list_t *list = panel_list_new();
     if (list == NULL) return send_error(req, 500, "Out of memory");
-    size_t count = scene_engine_pixel_order(&list->net, list->order, NANOLEAF_MAX_TILES);
-    if (count < list->net.count) {
+    if (!panel_list_sort(list)) {
         free(list);
         return send_error(req, 500, "Out of memory");
     }
+    size_t count = list->net.count;
 
     json_stream_t *s = &list->out;
     stream_begin(s, req, "{\"pixels\":[}");

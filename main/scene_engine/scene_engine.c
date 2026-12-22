@@ -3,11 +3,11 @@
 #include "scene_runtime.h"
 #include "nanoleaf_fw.h"
 #include "board.h"
-#include "effects/effect_static.h"
 #include "effects/effect_gradient_wave.h"
 #include "effects/effect_fireplace.h"
 #include "effects/effect_sparkle.h"
 #include "effects/effect_pulse.h"
+#include "effects/effect_painted.h"
 #include "effects/effect_audio_pulse.h"
 #include "effects/effect_audio_ripple.h"
 #include "effects/effect_audio_spectrum.h"
@@ -32,11 +32,11 @@ static const char *TAG = "scene_engine";
 // effect, define its descriptor in its source file and add it here; clients
 // discover it (name, palette use, parameters) from the API.
 static const scene_engine_desc_t *const k_engines[] = {
-    &effect_static_desc,
     &effect_gradient_wave_desc,
     &effect_fireplace_desc,
     &effect_sparkle_desc,
     &effect_pulse_desc,
+    &effect_painted_desc,
     &effect_audio_pulse_desc,
     &effect_audio_ripple_desc,
     &effect_audio_spectrum_desc,
@@ -71,6 +71,10 @@ const scene_param_desc_t *scene_engine_find_param(const scene_engine_desc_t *eng
 
 static scene_t           s_active_scene;
 static bool              s_has_active_scene    = false;
+// The active scene's painting, if its engine is painted. Guarded by
+// s_active_mutex, like s_active_scene.
+static EXT_RAM_BSS_ATTR scene_painted_panel_t s_active_painting[NANOLEAF_MAX_TILES];
+static size_t            s_active_painting_count = 0;
 static EXT_RAM_BSS_ATTR scene_runtime_ctx_t s_runtime_ctx; // the engine task's
 // Asks the engine task to start s_runtime_ctx afresh. Only it touches the
 // context, so a reset never lands in the middle of a frame.
@@ -87,6 +91,7 @@ static volatile bool     s_output_started      = false;
 static float             s_measured_fps        = 0.0f;
 static uint32_t          s_active_scene_id     = 0;
 static volatile bool     s_active_uses_audio   = false;
+static bool              s_active_painted      = false; // under s_active_mutex
 static uint32_t          s_tiles_generation    = 0;  // engine task only
 
 // Power and brightness — written from any task, read from the engine task.
@@ -401,6 +406,10 @@ static void scene_engine_task(void *arg)
                     s_ctx_stale = false;
                     scene_runtime_reset(&s_runtime_ctx);
                     s_runtime_ctx.start_time_ms = now_ms; // not after this frame's time
+                    if (s_active_painted) {
+                        effect_painted_prepare(&scene_snap, &s_runtime_ctx,
+                                               s_active_painting, s_active_painting_count);
+                    }
                 }
             }
             xSemaphoreGive(s_active_mutex);
@@ -485,6 +494,9 @@ esp_err_t scene_engine_activate(uint32_t scene_id)
     s_has_active_scene  = true;
     s_active_scene_id   = scene_id;
     s_active_uses_audio = engine != NULL && engine->uses_audio;
+    s_active_painted    = engine != NULL && engine->per_panel;
+    s_active_painting_count = s_active_painted
+        ? scene_registry_get_painting(scene_id, s_active_painting, NANOLEAF_MAX_TILES) : 0;
     s_ctx_stale = true;
 
     xSemaphoreGive(s_active_mutex);
@@ -662,6 +674,13 @@ esp_err_t scene_write_tile(uint16_t short_id,
                             uint8_t brightness)
 {
     return nanoleaf_set_tile(short_id, r, g, b, apply_global(brightness));
+}
+
+esp_err_t scene_update_tile(uint16_t short_id,
+                             uint8_t r, uint8_t g, uint8_t b,
+                             uint8_t brightness)
+{
+    return nanoleaf_update_tile(short_id, r, g, b, apply_global(brightness));
 }
 
 esp_err_t scene_write_all(uint8_t r, uint8_t g, uint8_t b,

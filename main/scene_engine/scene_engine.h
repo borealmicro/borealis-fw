@@ -59,7 +59,7 @@ typedef struct {
 typedef struct {
     uint32_t       scene_id;
     char           name[SCENE_ENGINE_NAME_MAX];
-    char           engine_type[SCENE_ENGINE_TYPE_MAX]; // "static", "gradient_wave", etc.
+    char           engine_type[SCENE_ENGINE_TYPE_MAX]; // "gradient_wave", "pulse", etc.
     bool           unused;     // was 'enabled'; kept so scenes saved in NVS still load
     bool           builtin;    // built-in scenes cannot be deleted
 
@@ -131,6 +131,7 @@ typedef struct {
     const char               *name;              // display name
     const char               *description;
     bool                      uses_audio;        // the mic runs while such a scene is active
+    bool                      per_panel;         // scenes hold a painting (scene_painting.h)
     uint8_t                   palette_min;       // allowed palette sizes
     uint8_t                   palette_max;
     const char               *palette_hint;      // how the effect uses the palette
@@ -347,6 +348,14 @@ void scene_engine_add_notify_cb(scene_engine_notify_fn_t cb);
 esp_err_t scene_write_tile(uint16_t short_id,
                             uint8_t r, uint8_t g, uint8_t b,
                             uint8_t brightness);
+
+/**
+ * @brief Like scene_write_tile(), but send only what differs from what the
+ * tile last got. For effects that mostly stand still.
+ */
+esp_err_t scene_update_tile(uint16_t short_id,
+                             uint8_t r, uint8_t g, uint8_t b,
+                             uint8_t brightness);
 
 /**
  * @brief Broadcast one colour to all tiles, with global power and brightness applied.
