@@ -328,8 +328,8 @@ typedef void (*scene_engine_notify_fn_t)(void);
  * made the call (Matter, button or HTTP API).
  *
  * Up to SCENE_ENGINE_MAX_NOTIFY_CBS callbacks may be registered (the
- * Matter attribute bridge and auto-brightness). Each is invoked with
- * no arguments; callbacks should call the scene_engine_get_*() accessors to
+ * Matter attribute bridge, auto-brightness and the WLED WebSocket). Each is
+ * invoked with no arguments; callbacks should call the scene_engine_get_*() accessors to
  * read the new state. Calls are made with no internal locks held.
  */
 void scene_engine_add_notify_cb(scene_engine_notify_fn_t cb);

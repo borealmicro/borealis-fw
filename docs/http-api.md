@@ -1,6 +1,6 @@
 # Borealis HTTP API
 
-REST API for scene management, light control, and device diagnostics.
+REST API for scene management, light control, and device diagnostics. Opening the controller's address in a browser (`GET /`) shows a page with power, brightness, colour and scenes, which uses this API.
 
 - **Port:** 80
 - **Base path:** `/api/v1`
@@ -27,7 +27,8 @@ The light's name and versions.
   "model_name": "Borealis for Nanoleaf Aurora",
   "firmware_version": "1.0.0",
   "hardware_version": "A1",
-  "api_version": 1
+  "api_version": 1,
+  "wled_compat": false
 }
 ```
 
@@ -37,11 +38,13 @@ The light's name and versions.
 
 The name is stored on the device so every client shows the same one. It is also the mDNS service instance name and the Matter Basic Information `NodeLabel`. Until it is set, it is `"Borealis "` plus the last four hex digits of the Wi-Fi MAC, and `default_name` is `true`.
 
+`wled_compat` is whether [WLED compatibility](ddp.md#wled-compatibility-ilightshow) is on. Older firmware, which doesn't support it, leaves the field out.
+
 ---
 
 ### PUT /api/v1/device
 
-Renames the light. Persisted to NVS; mDNS re-advertises under the new name and `NodeLabel` follows. A Matter controller writing `NodeLabel` renames the light the same way.
+Renames the light, or turns WLED compatibility on or off. Send either field or both. Persisted to NVS; mDNS re-advertises under the new name and `NodeLabel` follows. A Matter controller writing `NodeLabel` renames the light the same way.
 
 **Request**
 
@@ -52,6 +55,7 @@ Renames the light. Persisted to NVS; mDNS re-advertises under the new name and `
 | Field | Type | Description |
 |-------|------|-------------|
 | `name` | string | At most 32 bytes (UTF-8), no control characters; surrounding spaces are trimmed. An empty string restores the default name |
+| `wled_compat` | bool | Turns [WLED compatibility](ddp.md#wled-compatibility-ilightshow) on or off. Off by default |
 
 **Response** — same as `GET /api/v1/device`.
 
@@ -59,7 +63,8 @@ Renames the light. Persisted to NVS; mDNS re-advertises under the new name and `
 
 | Status | Body | Reason |
 |--------|------|--------|
-| 400 | `{"error": "'name' must be a string", "code": 400}` | Missing or not a string |
+| 400 | `{"error": "'name' must be a string", "code": 400}` | Not a string, or neither field sent |
+| 400 | `{"error": "'wled_compat' must be a boolean", "code": 400}` | Not a boolean |
 | 400 | `{"error": "'name' must be at most 32 bytes, without control characters", "code": 400}` | Too long or invalid characters |
 
 ---

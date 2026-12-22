@@ -2,6 +2,8 @@
 #include "borealis_ctrl.h"
 #include "device_name.h"
 #include "firmware_update.h"
+#include "wled_compat.h"
+#include "wled_ws.h"
 #include "scene_engine.h"
 #include "scene_registry.h"
 #include "nanoleaf_fw.h"
@@ -892,7 +894,7 @@ static esp_err_t handler_get_layout(httpd_req_t *req)
 
 // -------------------------------------------------------------------------
 // GET /api/v1/device
-// PUT /api/v1/device   { "name": string }
+// PUT /api/v1/device   { "name": string, "wled_compat": bool }, either or both
 // -------------------------------------------------------------------------
 
 static esp_err_t send_device(httpd_req_t *req)
@@ -909,6 +911,7 @@ static esp_err_t send_device(httpd_req_t *req)
     cJSON_AddStringToObject(root, "firmware_version", BOREALIS_CTRL_FIRMWARE_VER);
     cJSON_AddStringToObject(root, "hardware_version", BOREALIS_CTRL_HARDWARE_VER);
     cJSON_AddNumberToObject(root, "api_version",      BOREALIS_CTRL_API_VERSION);
+    cJSON_AddBoolToObject  (root, "wled_compat",      wled_compat_get_enabled());
     esp_err_t err = send_json(req, root, 200);
     cJSON_Delete(root);
     return err;
@@ -925,16 +928,98 @@ static esp_err_t handler_set_device(httpd_req_t *req)
     if (root == NULL) return send_error(req, 400, BAD_BODY);
 
     cJSON *name_node = cJSON_GetObjectItemCaseSensitive(root, "name");
-    if (!cJSON_IsString(name_node)) {
+    cJSON *wled_node = cJSON_GetObjectItemCaseSensitive(root, "wled_compat");
+    if (wled_node != NULL && !cJSON_IsBool(wled_node)) {
+        cJSON_Delete(root);
+        return send_error(req, 400, "'wled_compat' must be a boolean");
+    }
+    // The name can only be left out when there's something else to set.
+    if (!cJSON_IsString(name_node) && (name_node != NULL || wled_node == NULL)) {
         cJSON_Delete(root);
         return send_error(req, 400, "'name' must be a string");
     }
-    esp_err_t err = device_name_set(name_node->valuestring);
+    bool set_wled = wled_node != NULL;
+    bool wled     = cJSON_IsTrue(wled_node);
+    esp_err_t err = name_node != NULL ? device_name_set(name_node->valuestring) : ESP_OK;
     cJSON_Delete(root);
     if (err != ESP_OK) {
         return send_error(req, 400, "'name' must be at most 32 bytes, without control characters");
     }
+    if (set_wled && wled_compat_set_enabled(wled) != ESP_OK) {
+        return send_error(req, 500, "Saving 'wled_compat' failed");
+    }
     return send_device(req);
+}
+
+// GET /json, /json/info, ... — WLED's JSON API, while WLED compatibility is
+// on. Requests are logged to show what an app asks for.
+static esp_err_t handler_wled_json(httpd_req_t *req)
+{
+    cJSON *root = wled_compat_get_enabled() ? wled_compat_get_json(req->uri) : NULL;
+    ESP_LOGI(TAG, "WLED request: GET %s%s", req->uri, root == NULL ? " (not found)" : "");
+    if (root == NULL) return send_error(req, 404, "Not found");
+    esp_err_t err = send_json(req, root, 200);
+    cJSON_Delete(root);
+    return err;
+}
+
+// POST /json/state (or /json) — replies with the new state if the body has
+// "v": true, as WLED does.
+static esp_err_t handler_wled_set_state(httpd_req_t *req)
+{
+    size_t len = strcspn(req->uri, "?");
+    bool known = (len == 5 && strncmp(req->uri, "/json", len) == 0) ||
+                 (len == 11 && strncmp(req->uri, "/json/state", len) == 0);
+    if (!known || !wled_compat_get_enabled()) {
+        ESP_LOGI(TAG, "WLED request: POST %s (not found)", req->uri);
+        return send_error(req, 404, "Not found");
+    }
+    char *body = read_body(req);
+    ESP_LOGI(TAG, "WLED request: POST %s %.200s", req->uri, body != NULL ? body : "(no body)");
+    cJSON *state = body != NULL ? cJSON_Parse(body) : NULL;
+    free(body);
+    if (!cJSON_IsObject(state)) {
+        cJSON_Delete(state);
+        return send_error(req, 400, BAD_BODY);
+    }
+    wled_compat_apply_state(state);
+    bool verbose = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(state, "v"));
+    cJSON_Delete(state);
+
+    cJSON *reply = verbose ? wled_compat_get_json("/json/state") : cJSON_CreateObject();
+    if (!verbose) cJSON_AddBoolToObject(reply, "success", true);
+    esp_err_t err = send_json(req, reply, 200);
+    cJSON_Delete(reply);
+    return err;
+}
+
+// GET / — a page to control the light from a browser, through /api/v1.
+static esp_err_t handler_index(httpd_req_t *req)
+{
+    // Compressed by the build (CMakeLists.txt). Every browser accepts gzip.
+    extern const char start[] asm("_binary_index_html_gz_start");
+    extern const char end[]   asm("_binary_index_html_gz_end");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    return httpd_resp_send(req, start, end - start);
+}
+
+// GET /settings/... — where apps send people to change WLED's settings.
+static esp_err_t handler_wled_settings(httpd_req_t *req)
+{
+    ESP_LOGI(TAG, "WLED request: GET %s", req->uri);
+    if (!wled_compat_get_enabled()) return send_error(req, 404, "Not found");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_sendstr(req,
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>Borealis</title></head>"
+        "<body style=\"font:17px/1.5 system-ui,sans-serif;max-width:32em;margin:2em auto;padding:0 1em\">"
+        "<h1>Nothing to set up</h1>"
+        "<p>This is a Borealis controller, not WLED. It always accepts realtime "
+        "streams (DDP), for all of its panels.</p>"
+        "<p>Go back to your app and check again.</p></body></html>");
 }
 
 // POST /api/v1/firmware — body is the signed .bin, streamed into the spare
@@ -998,7 +1083,7 @@ esp_err_t borealis_http_start(void)
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port          = BOREALIS_HTTP_PORT;
-    cfg.max_uri_handlers     = 20;
+    cfg.max_uri_handlers     = 28;
     cfg.stack_size           = BOARD_STACK(5120);
     // At most this many clients at once; a new connection beyond that closes
     // the least recently used one (lru_purge). Must leave sockets free for
@@ -1112,6 +1197,31 @@ esp_err_t borealis_http_start(void)
             .method  = HTTP_GET,
             .handler = handler_get_layout,
         },
+        {
+            .uri     = "/json*",
+            .method  = HTTP_GET,
+            .handler = handler_wled_json,
+        },
+        {
+            .uri     = "/json*",
+            .method  = HTTP_POST,
+            .handler = handler_wled_set_state,
+        },
+        {
+            .uri     = "/settings*",
+            .method  = HTTP_GET,
+            .handler = handler_wled_settings,
+        },
+        {
+            .uri     = "/presets.json",
+            .method  = HTTP_GET,
+            .handler = handler_wled_json,
+        },
+        {
+            .uri     = "/",
+            .method  = HTTP_GET,
+            .handler = handler_index,
+        },
     };
 
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
@@ -1120,6 +1230,9 @@ esp_err_t borealis_http_start(void)
             ESP_LOGE(TAG, "Failed to register URI %s: %s", uris[i].uri, esp_err_to_name(err));
         }
     }
+
+    err = wled_ws_start(s_server);
+    if (err != ESP_OK) ESP_LOGE(TAG, "WLED WebSocket failed to start: %s", esp_err_to_name(err));
 
     ESP_LOGI(TAG, "HTTP API listening on port %d", BOREALIS_HTTP_PORT);
 

@@ -20,6 +20,31 @@ Add a device of type DDP: the controller's IP, port 4048, pixel count = number o
 
 Anything that sends 8-bit RGB DDP to port 4048 works.
 
+## WLED compatibility (iLightShow)
+
+**Experimental.** Some apps, such as iLightShow, stream DDP only to [WLED](https://kno.wled.ge) controllers. With WLED compatibility on, the controller looks enough like one for them to find it. It's off by default, because other WLED software (the WLED app, Home Assistant's WLED integration) then finds the controller too, and can only control its power, brightness and colour.
+
+Turn it on, with the controller's IP address in place of `<ip>`:
+
+```bash
+curl -X PUT http://<ip>/api/v1/device -d '{"wled_compat": true}'
+```
+
+Then, in iLightShow, open Lights → device management and select the controller. If it isn't listed, use **Add WLED by address**. Set `wled_compat` to `false` to turn it off again.
+
+While it's on, the controller:
+
+- advertises `_wled._tcp` over mDNS on port 80 (TXT: `mac=<device id>`), under a hostname of its own (`borealis-<last 6 digits of the device id>.local`) that has only an IPv4 address: the WLED app can't connect to the link-local IPv6 address our main hostname also has
+- answers `GET /json`, `/json/info`, `/json/state`, `/json/si`, `/json/cfg`, `/json/eff` and `/json/pal` in the format of WLED 0.15.0: one segment with one pixel per panel, one effect and one palette. `brand` and `product` say it's a Borealis
+- answers the other lists Home Assistant asks for: `/json/effects`, `/json/palettes`, `/json/fxdata` and `/presets.json` (no presets)
+- takes `on`, `bri` and the first segment's first colour (`seg[0].col[0]`) from `POST /json/state`, and ignores the rest. A colour replaces the running scene
+- has a WebSocket at `/ws`: a client gets `{"state", "info"}` when it connects and after each change, and can send what `POST /json/state` takes
+- shows a page at `/settings/sync` saying there's nothing to set up: realtime streams are always accepted
+
+WLED apps show a controller's own web page. Borealis has a simple one at `/`, with power, brightness, colour and scenes. It works in any browser, and with WLED compatibility off too.
+
+Everything else in WLED is missing: effects, palettes, presets, changing settings, firmware updates, and its other realtime protocols (UDP port 21324, E1.31, Art-Net). WLED requests are logged on the serial console.
+
 ## Realtime mode
 
 | | |

@@ -2,6 +2,7 @@
 #include "ddp.h"
 #include "http_api.h"
 #include "device_name.h"
+#include "wled_compat.h"
 #include <mdns.h>
 #include <esp_log.h>
 #include <esp_wifi.h>
@@ -58,7 +59,9 @@ static bool try_register_mdns(void)
 static void on_name_changed(const char *name)
 {
     if (!s_mdns_registered) return;
+    wled_compat_withdraw_mdns();
     mdns_service_instance_name_set("_borealis", "_tcp", name);
+    wled_compat_name_changed();
 }
 
 // ---------------------------------------------------------------------------
@@ -70,6 +73,7 @@ esp_err_t borealis_ctrl_start(void)
     if (!s_servers_started) {
         s_servers_started = true;
         device_name_add_listener(on_name_changed);
+        wled_compat_init();
 
         // The HTTP API starts even without DDP: firmware updates (and
         // confirming a just-installed update) depend on it.
@@ -87,6 +91,7 @@ esp_err_t borealis_ctrl_start(void)
     if (!s_mdns_registered) {
         s_mdns_registered = try_register_mdns();
     }
+    if (s_mdns_registered) wled_compat_update_mdns();
 
     return ESP_OK;
 }

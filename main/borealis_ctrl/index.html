@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Borealis</title>
+<style>
+:root{--bg:#f3f8f6;--card:#fff;--line:#c9dbd4;--text:#12211e;--muted:#4f675f;--on:#1c7a50;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1a18;--card:#18302c;--line:#3a5d55;--text:#e8f1ed;--muted:#9fb8af;--on:#88d8ad}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.4 system-ui,sans-serif}
+main{max-width:30rem;margin:0 auto;padding:1.5rem 1rem}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+h1{font-size:1.5rem;margin:0;overflow-wrap:anywhere}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1rem;margin-top:1rem}
+label{display:flex;justify-content:space-between;margin-top:1rem}
+label:first-child{margin-top:0}
+#colors{display:grid;grid-template-columns:repeat(5,1fr);gap:.75rem;justify-items:center}
+#colors button{width:44px;height:44px;padding:0;border:1px solid var(--line);border-radius:50%;cursor:pointer}
+#colors button[aria-pressed=true]{box-shadow:0 0 0 3px var(--card),0 0 0 6px var(--on)}
+label span{color:var(--muted)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:28px;margin:.5rem 0 0;border-radius:14px;border:1px solid var(--line);background:var(--track,var(--bg));touch-action:pan-y}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;border-radius:50%;background:#fff;border:3px solid #12211e}
+input[type=range]::-moz-range-thumb{width:22px;height:22px;border-radius:50%;background:#fff;border:3px solid #12211e}
+#power{appearance:none;-webkit-appearance:none;flex:none;width:60px;height:34px;margin:0;border-radius:17px;background:var(--line);position:relative;cursor:pointer}
+#power::after{content:"";position:absolute;top:4px;left:4px;width:26px;height:26px;border-radius:50%;background:#fff;transition:left .15s}
+#power:checked{background:var(--on)}
+#power:checked::after{left:30px}
+:focus-visible{outline:3px solid var(--on);outline-offset:2px}
+#hue{--track:linear-gradient(90deg,red,#ff0,lime,cyan,blue,#f0f,red)}
+h2{font-size:1em;font-weight:400;margin:0 0 .75rem}
+#scenes{display:grid;grid-template-columns:repeat(auto-fill,minmax(8.5rem,1fr));gap:.6rem}
+#scenes button{font:inherit;text-align:left;color:inherit;background:var(--bg);border:2px solid var(--line);border-radius:12px;padding:.5rem;cursor:pointer;overflow-wrap:anywhere}
+#scenes button[aria-pressed=true]{border-color:var(--on)}
+#scenes i{display:block;height:16px;border-radius:6px;margin-bottom:.4rem}
+#scenes span{display:flex;justify-content:space-between;align-items:center;gap:.4rem}
+#scenes svg{flex:none;width:18px;height:18px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round}
+#note{color:var(--muted);margin:1rem 0 0;min-height:1.4em}
+@media(prefers-reduced-motion:reduce){#power::after{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="name">Borealis</h1><input type="checkbox" role="switch" id="power" aria-label="Power"></header>
+<section>
+<label for="bri">Brightness <span id="pct"></span></label>
+<input type="range" id="bri" min="1" max="255">
+</section>
+<section>
+<h2>Colour</h2>
+<div id="colors"></div>
+<label for="hue">Hue</label>
+<input type="range" id="hue" min="0" max="359">
+<label for="sat">Saturation</label>
+<input type="range" id="sat" min="0" max="100">
+</section>
+<section id="box" hidden>
+<h2>Scenes</h2>
+<div id="scenes"></div>
+</section>
+<template id="mic"><svg viewBox="0 0 24 24" role="img" aria-label="Reacts to music"><title>Reacts to music</title><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></template>
+<p id="note" role="status"></p>
+</main>
+<script>
+const $=id=>document.getElementById(id),api='/api/v1/';
+let busy=false,next={},touched=0,stale=true,audio;
+function rgb(h,s){const f=n=>{const k=(n+h/60)%6;return Math.round(255*(1-s/100*Math.max(0,Math.min(k,4-k,1))))};return{r:f(5),g:f(3),b:f(1)}}
+function hs(r,g,b){const v=Math.max(r,g,b),c=v-Math.min(r,g,b);if(!c)return[null,0];
+const h=v==r?(g-b)/c:v==g?2+(b-r)/c:4+(r-g)/c;return[Math.round(h*60+360)%360,Math.round(c/v*100)]}
+function tint(){const c=rgb(+$('hue').value,100);$('sat').style.setProperty('--track',`linear-gradient(90deg,#fff,rgb(${c.r},${c.g},${c.b}))`)}
+function slide(c){const[h,s]=hs(c.r,c.g,c.b);if(h!==null)$('hue').value=h;$('sat').value=s;tint()}
+function pct(){$('pct').textContent=Math.max(1,Math.round($('bri').value/2.55))+'%'}
+function show(d){
+$('name').textContent=document.title=d.name;
+$('note').textContent=d.realtime.active?'Showing a live stream from another app.':'';
+mark(d.active_scene_id,d);
+if(Date.now()-touched<1500)return;
+$('power').checked=d.on;$('bri').value=d.brightness;
+slide(d);pct()}
+// Outline the running scene or, without one, the preset that matches colour c.
+function mark(id,c){
+for(const b of $('scenes').children)b.setAttribute('aria-pressed',b.value==id);
+for(const b of $('colors').children)b.setAttribute('aria-pressed',!id&&b.value==[c.r,c.g,c.b])}
+function color(c){mark(0,c);delete next['scenes/activate'];send('lights/color',c)}
+// The Borealis app's default presets.
+for(const[n,r,g,b]of[['Warm white',255,240,200],['White',255,255,255],['Red',255,0,0],['Orange',255,128,0],['Yellow',255,255,0],['Green',0,255,0],['Cyan',0,255,255],['Blue',0,0,255],['Purple',128,0,255],['Magenta',255,0,255]]){
+const e=document.createElement('button');
+e.type='button';e.title=n;e.setAttribute('aria-label',n);e.value=[r,g,b];e.style.background=`rgb(${e.value})`;
+e.onclick=()=>{slide({r,g,b});color({r,g,b})};
+$('colors').append(e)}
+async function load(){
+audio??=(await call('engines')).engines.filter(e=>e.uses_audio).map(e=>e.engine_type);
+const l=(await call('scenes')).scenes;
+$('scenes').replaceChildren(...l.map(s=>{
+const b=document.createElement('button'),i=document.createElement('i'),t=document.createElement('span'),p=s.palette;
+i.style.background=p.length>1?`linear-gradient(90deg,${p})`:p[0];
+b.type='button';b.value=s.scene_id;t.append(s.name);b.append(i,t);
+if(audio.includes(s.engine_type))t.append($('mic').content.cloneNode(true));
+b.onclick=()=>{mark(s.scene_id);delete next['lights/color'];send('scenes/activate',{scene_id:s.scene_id})};
+return b}));
+$('box').hidden=!l.length;stale=false}
+async function call(path,body){
+const r=await fetch(api+path,{signal:AbortSignal.timeout(6000),...(body&&{method:'POST',body:JSON.stringify(body)})});
+if(!r.ok)throw 0;return r.json()}
+// One request at a time; while one runs, only the latest of each kind waits.
+async function run(){
+if(busy)return;busy=true;
+try{if(stale)await load();
+let k,d;while(k=Object.keys(next)[0]){const b=next[k];delete next[k];d=await call(k,b)}
+show(d&&d.name?d:await call('lights'))}
+catch(e){next={};stale=true;$('note').textContent="Can't reach the controller. Trying again."}
+busy=false}
+function send(k,b){touched=Date.now();next[k]=b;run()}
+$('power').onchange=e=>send('lights/power',{on:e.target.checked});
+$('bri').oninput=e=>{pct();send('lights/brightness',{brightness:+e.target.value})};
+$('hue').oninput=$('sat').oninput=()=>{tint();color(rgb(+$('hue').value,+$('sat').value))};
+setInterval(()=>document.hidden||run(),5000);
+// Scenes can be added or changed elsewhere: load them again on return.
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){stale=true;run()}});
+run();
+</script>
+</body>
+</html>
