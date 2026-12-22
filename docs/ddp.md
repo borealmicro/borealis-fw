@@ -60,7 +60,7 @@ Everything else in WLED is missing: effect settings, palettes, presets, changing
 
 ### Frame rate
 
-The controller draws the newest frame at up to 30 fps and drops the rest, so a faster sender is fine. The panels' serial bus takes about 1 ms per panel, so only panels whose colour changed are written.
+The controller draws the newest frame at up to 30 fps and drops the rest, so a faster sender is fine. On borealis-A1 the panels' serial bus takes about 1 ms per panel, so only panels whose colour changed are written. borealis-S1 sends every panel's colour at once, up to 30 times a second with 100 panels and about 24 with 500. Above 480 panels a frame takes two packets: set the push flag only on the last.
 
 ## Pixel order
 

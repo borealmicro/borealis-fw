@@ -3,6 +3,8 @@
 #include "../palette.h"
 #include <nanoleaf_fw.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 
 // Audio spectrum algorithm:
 //
@@ -25,7 +27,8 @@
 // the top of the range for beats. Beats are tracked tempo beats while
 // tempo tracking is locked, raw onsets above beat_threshold otherwise.
 //
-// ctx->tile_float[i] holds tile i's envelope, ctx->fx[0] the beat boost.
+// ctx->tile_float[i] holds tile i's envelope, ctx->tile_state[i] its position
+// (a float) and ctx->fx[0] the beat boost.
 
 #define SPECTRUM_GAMMA        2.2f
 #define SPECTRUM_BOOST_FADE_S 0.15f
@@ -74,6 +77,53 @@ static const scene_param_desc_t k_params[] = {
         PARAM_BOOL, 0.0f, 0.0f, 1.0f, 1.0f, "" },
 };
 
+typedef struct {
+    float    dist;
+    uint16_t tile;
+} ranked_t;
+
+static int by_distance(const void *a, const void *b)
+{
+    const ranked_t *p = a, *q = b;
+    if (p->dist != q->dist) return p->dist < q->dist ? -1 : 1;
+    return (int)p->tile - (int)q->tile;
+}
+
+_Static_assert(SCENE_TILE_STATE_BYTES >= sizeof(float), "tile_state holds a position");
+
+// Work out each tile's position, 0 in the centre to 1 at the edge. Only when
+// the scene starts: the engine starts it afresh when the tiles change.
+static bool rank_tiles(const nanoleaf_network_t *net, scene_runtime_ctx_t *ctx)
+{
+    ranked_t *ranked = malloc((net->count + 1) * sizeof(*ranked));
+    if (ranked == NULL) return false;
+
+    float cx, cy;
+    effect_layout_centroid(net, &cx, &cy);
+    for (int i = 0; i < net->count; i++) {
+        const nanoleaf_tile_t *t = &net->tiles[i];
+        float dx = t->x - cx, dy = t->y - cy;
+        ranked[i].dist = t->positioned ? sqrtf(dx * dx + dy * dy) : 0.0f;
+        ranked[i].tile = (uint16_t)i;
+    }
+    qsort(ranked, net->count, sizeof(*ranked), by_distance);
+
+    // Number the distinct distances (within 1 cm counts as equal), so they
+    // spread evenly over 0..1.
+    int   level = -1;
+    float group_d = 0.0f;
+    for (int i = 0; i < net->count; i++) {
+        if (i == 0 || ranked[i].dist - group_d >= 0.01f) { level++; group_d = ranked[i].dist; }
+        ranked[i].dist = (float)level;
+    }
+    for (int i = 0; i < net->count; i++) {
+        float pos = level > 0 ? ranked[i].dist / (float)level : 0.0f;
+        memcpy(ctx->tile_state[ranked[i].tile], &pos, sizeof(pos));
+    }
+    free(ranked);
+    return true;
+}
+
 static esp_err_t effect_audio_spectrum_update(const scene_t *scene, scene_runtime_ctx_t *ctx, uint32_t ts_ms)
 {
     (void)ts_ms;
@@ -100,43 +150,16 @@ static esp_err_t effect_audio_spectrum_update(const scene_t *scene, scene_runtim
     if (live && beat) boost = 1.0f;
     ctx->fx[0] = boost;
 
-    // Distances from the layout centroid
     const nanoleaf_network_t *net = nanoleaf_get_network();
-    float cx, cy;
-    effect_layout_centroid(net, &cx, &cy);
-
-    float dist[NANOLEAF_MAX_TILES];
-    for (int i = 0; i < net->count; i++) {
-        const nanoleaf_tile_t *t = &net->tiles[i];
-        float dx = t->x - cx, dy = t->y - cy;
-        dist[i] = t->positioned ? sqrtf(dx * dx + dy * dy) : 0.0f;
-    }
-
-    // Rank by distance: sort, then number the distinct distances (within
-    // 1 cm counts as equal), so they spread evenly over 0..1.
-    uint8_t order[NANOLEAF_MAX_TILES];
-    uint8_t level[NANOLEAF_MAX_TILES];
-    for (int i = 0; i < net->count; i++) order[i] = (uint8_t)i;
-    for (int i = 1; i < net->count; i++) {
-        uint8_t o = order[i];
-        int j = i - 1;
-        while (j >= 0 && dist[order[j]] > dist[o]) { order[j + 1] = order[j]; j--; }
-        order[j + 1] = o;
-    }
-    int   distinct = 0;
-    float group_d  = 0.0f;
-    for (int i = 0; i < net->count; i++) {
-        float d = dist[order[i]];
-        if (i == 0 || d - group_d >= 0.01f) { distinct++; group_d = d; }
-        level[order[i]] = (uint8_t)(distinct - 1);
-    }
+    if (ctx->frame_count == 0 && !rank_tiles(net, ctx)) return ESP_ERR_NO_MEM;
 
     float a_c = effect_env_coef(attack, frame_s), r_c = effect_env_coef(release, frame_s);
 
     for (int i = 0; i < net->count; i++) {
         const nanoleaf_tile_t *t = &net->tiles[i];
 
-        float pos = distinct > 1 ? (float)level[i] / (float)(distinct - 1) : 0.0f;
+        float pos;
+        memcpy(&pos, ctx->tile_state[i], sizeof(pos));
         if (invert) pos = 1.0f - pos;
 
         float band_f = pos * (float)(AUDIO_ENGINE_BANDS - 1);

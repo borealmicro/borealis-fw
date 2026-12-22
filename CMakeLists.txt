@@ -47,6 +47,12 @@ set(EXTRA_COMPONENT_DIRS
     "${CMAKE_SOURCE_DIR}/main/wifi_setup"
     "${CMAKE_SOURCE_DIR}/main/status_display")
 
+# Simulated Shapes panels, for tests: see test_apps/mock_panels.
+if(BOREALIS_MOCK_PANELS)
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_SOURCE_DIR}/test_apps/mock_panels")
+    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_SOURCE_DIR}/test_apps/mock_panels/mock.defaults")
+endif()
+
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 # The lock file records the chip, so each chip has its own.
@@ -56,6 +62,10 @@ project(borealis-${BOREALIS_MODEL})
 
 idf_build_set_property(COMPILE_DEFINITIONS
     "BOREALIS_MODEL=\"${BOREALIS_MODEL}\";BOREALIS_MODEL_NAME=\"${BOREALIS_MODEL_NAME}\";BOREALIS_BOARD=\"${BOREALIS_BOARD}\"" APPEND)
+
+if(BOREALIS_MOCK_PANELS)
+    idf_build_set_property(COMPILE_DEFINITIONS "BOREALIS_MOCK_PANELS=1" APPEND)
+endif()
 
 idf_build_set_property(CXX_COMPILE_OPTIONS "-std=gnu++17;-Os;-DCHIP_HAVE_CONFIG_H" APPEND)
 idf_build_set_property(C_COMPILE_OPTIONS "-Os" APPEND)

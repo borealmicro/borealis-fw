@@ -68,6 +68,52 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root, int status_code)
     return err;
 }
 
+// Long lists are sent as they're written: 500 panels as one cJSON tree would
+// take 280 KB.
+typedef struct {
+    httpd_req_t *req;
+    esp_err_t    err;
+    size_t       len;
+    char         buf[1024];
+} json_stream_t;
+
+static void stream_flush(json_stream_t *s)
+{
+    if (s->len > 0 && s->err == ESP_OK) s->err = httpd_resp_send_chunk(s->req, s->buf, s->len);
+    s->len = 0;
+}
+
+static void stream_text(json_stream_t *s, const char *text, size_t len)
+{
+    while (len > 0) {
+        size_t n = sizeof(s->buf) - s->len;
+        if (n > len) n = len;
+        memcpy(&s->buf[s->len], text, n);
+        s->len += n;
+        text   += n;
+        len    -= n;
+        if (s->len == sizeof(s->buf)) stream_flush(s);
+    }
+}
+
+// Start a response with `root`'s fields, leaving the object open for more.
+static void stream_begin(json_stream_t *s, httpd_req_t *req, const char *root)
+{
+    s->req = req;
+    s->err = ESP_OK;
+    s->len = 0;
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    stream_text(s, root, strlen(root) - 1); // without its }
+}
+
+static esp_err_t stream_end(json_stream_t *s)
+{
+    stream_flush(s);
+    if (s->err == ESP_OK) s->err = httpd_resp_send_chunk(s->req, NULL, 0);
+    return s->err;
+}
+
 static esp_err_t send_error(httpd_req_t *req, int code, const char *msg)
 {
     cJSON *root = cJSON_CreateObject();
@@ -128,6 +174,12 @@ static double tidy(float f)
     char buf[16];
     snprintf(buf, sizeof(buf), "%.6g", (double)f);
     return strtod(buf, NULL);
+}
+
+// Metres to a tenth of a millimetre, without the noise of adding positions up.
+static double tidy_m(float m)
+{
+    return tidy(roundf(m * 10000.0f) / 10000.0f + 0.0f); // + 0: never "-0"
 }
 
 // Adds the scene's palette as an array of "#RRGGBB" strings.
@@ -542,13 +594,42 @@ static esp_err_t handler_delete_scene(httpd_req_t *req, uint32_t scene_id)
     return send_err;
 }
 
+// What the panel lists are sent from. The panels are copied, so slow clients
+// don't hold up the lights and a list never mixes two layouts.
+typedef struct {
+    json_stream_t      out;
+    nanoleaf_network_t net;
+    uint16_t           order[NANOLEAF_MAX_TILES];
+} panel_list_t;
+
+static panel_list_t *panel_list_new(void)
+{
+    panel_list_t *list = malloc(sizeof(*list));
+    if (list == NULL) return NULL;
+    // On borealis-A1 discovery can hold the lock for seconds; answer anyway.
+    bool locked = nanoleaf_tile_lock();
+    list->net = *nanoleaf_get_network();
+    if (locked) nanoleaf_tile_unlock();
+    return list;
+}
+
+// The fields both lists have.
+static void stream_panel(json_stream_t *s, const nanoleaf_tile_t *t)
+{
+    char text[160];
+    int n = snprintf(text, sizeof(text), "\"short_id\":%u,\"shape\":\"%s\",\"n_edges\":%u,\"side_m\":%.6g",
+                     t->short_id, t->shape != NULL ? t->shape : "unknown", t->n_edges, tidy_m(t->side_m));
+    stream_text(s, text, n);
+}
+
 // GET /api/v1/diagnostics
 static esp_err_t handler_diagnostics(httpd_req_t *req)
 {
+    panel_list_t *list = panel_list_new();
+    if (list == NULL) return send_error(req, 500, "Out of memory");
+
     wifi_ap_record_t ap = {0};
     esp_wifi_sta_get_ap_info(&ap);
-
-    const nanoleaf_network_t *net = nanoleaf_get_network();
 
     char name[DEVICE_NAME_MAX + 1];
     device_name_get(name, sizeof(name));
@@ -582,27 +663,44 @@ static esp_err_t handler_diagnostics(httpd_req_t *req)
     cJSON_AddNumberToObject(root, "largest_free_block",
                             (double)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(root, "wifi_rssi",        (double)ap.rssi);
-    cJSON_AddNumberToObject(root, "tile_count",       (double)net->count);
+    cJSON_AddNumberToObject(root, "tile_count",       (double)list->net.count);
     cJSON_AddNumberToObject(root, "active_scene_id",  (double)scene_engine_get_active_id());
     cJSON_AddNumberToObject(root, "scene_fps",        (double)scene_engine_get_fps());
 
-    cJSON *tiles = cJSON_CreateArray();
-    for (int i = 0; i < net->count; i++) {
-        const nanoleaf_tile_t *t = &net->tiles[i];
-        cJSON *tile = cJSON_CreateObject();
-        cJSON_AddNumberToObject(tile, "short_id",    (double)t->short_id);
-        cJSON_AddNumberToObject(tile, "x",           (double)t->x);
-        cJSON_AddNumberToObject(tile, "y",           (double)t->y);
-        cJSON_AddNumberToObject(tile, "n_edges",     (double)t->n_edges);
-        cJSON_AddNumberToObject(tile, "side_m",      (double)t->side_m);
-        cJSON_AddNumberToObject(tile, "rotation",    (double)t->rotation);
-        cJSON_AddBoolToObject  (tile, "positioned",  t->positioned);
-        cJSON_AddItemToArray(tiles, tile);
+    nanoleaf_bus_stats_t bus;
+    if (nanoleaf_get_bus_stats(&bus)) {
+        cJSON *o = cJSON_AddObjectToObject(root, "panel_bus");
+        cJSON_AddNumberToObject(o, "power_supplies", (double)bus.supplies);
+        cJSON_AddNumberToObject(o, "frame_rate",     tidy(roundf(bus.frame_rate * 10.0f) / 10.0f));
+        cJSON_AddNumberToObject(o, "poll_us",        (double)bus.poll_us);
+        cJSON_AddNumberToObject(o, "polls_failed",   (double)bus.polls_failed);
+        cJSON_AddNumberToObject(o, "discoveries",    (double)bus.discoveries);
+        cJSON_AddNumberToObject(o, "discovery_ms",   (double)bus.discovery_ms);
     }
-    cJSON_AddItemToObject(root, "tiles", tiles);
 
-    esp_err_t err = send_json(req, root, 200);
+    char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
+    if (text == NULL) {
+        free(list);
+        return send_error(req, 500, "Out of memory");
+    }
+
+    json_stream_t *s = &list->out;
+    stream_begin(s, req, text);
+    free(text);
+    stream_text(s, ",\"tiles\":[", 10);
+    for (int i = 0; i < list->net.count && s->err == ESP_OK; i++) {
+        const nanoleaf_tile_t *t = &list->net.tiles[i];
+        stream_text(s, i > 0 ? ",{" : "{", i > 0 ? 2 : 1);
+        stream_panel(s, t);
+        char more[96];
+        int n = snprintf(more, sizeof(more), ",\"x\":%.6g,\"y\":%.6g,\"rotation\":%u,\"positioned\":%s}",
+                         tidy_m(t->x), tidy_m(t->y), t->rotation, t->positioned ? "true" : "false");
+        stream_text(s, more, n);
+    }
+    stream_text(s, "]}", 2);
+    esp_err_t err = stream_end(s);
+    free(list);
     return err;
 }
 
@@ -864,31 +962,33 @@ static esp_err_t handler_set_auto_brightness_curve(httpd_req_t *req)
 
 static esp_err_t handler_get_layout(httpd_req_t *req)
 {
-    uint8_t order[NANOLEAF_MAX_TILES];
-    size_t n = scene_engine_pixel_order(order, NANOLEAF_MAX_TILES);
-    const nanoleaf_network_t *net = nanoleaf_get_network();
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON *pixels = cJSON_AddArrayToObject(root, "pixels");
-    for (size_t i = 0; i < n; i++) {
-        const nanoleaf_tile_t *t = NULL;
-        for (int j = 0; j < net->count; j++) {
-            if (net->tiles[j].short_id == order[i]) { t = &net->tiles[j]; break; }
-        }
-        if (t == NULL) continue; // rediscovered meanwhile
-        cJSON *px = cJSON_CreateObject();
-        cJSON_AddNumberToObject(px, "index",    (double)i);
-        cJSON_AddNumberToObject(px, "short_id", (double)t->short_id);
-        cJSON_AddNumberToObject(px, "n_edges",  (double)t->n_edges);
-        if (t->positioned) {
-            cJSON_AddNumberToObject(px, "x",        tidy(t->x));
-            cJSON_AddNumberToObject(px, "y",        tidy(t->y));
-            cJSON_AddNumberToObject(px, "rotation", (double)t->rotation);
-        }
-        cJSON_AddItemToArray(pixels, px);
+    panel_list_t *list = panel_list_new();
+    if (list == NULL) return send_error(req, 500, "Out of memory");
+    size_t count = scene_engine_pixel_order(&list->net, list->order, NANOLEAF_MAX_TILES);
+    if (count < list->net.count) {
+        free(list);
+        return send_error(req, 500, "Out of memory");
     }
-    esp_err_t err = send_json(req, root, 200);
-    cJSON_Delete(root);
+
+    json_stream_t *s = &list->out;
+    stream_begin(s, req, "{\"pixels\":[}");
+    for (size_t i = 0; i < count && s->err == ESP_OK; i++) {
+        const nanoleaf_tile_t *t = &list->net.tiles[list->order[i]];
+        char text[96];
+        int n = snprintf(text, sizeof(text), "%s{\"index\":%u,", i > 0 ? "," : "", (unsigned)i);
+        stream_text(s, text, n);
+        stream_panel(s, t);
+        n = 0;
+        if (t->positioned) {
+            n = snprintf(text, sizeof(text), ",\"x\":%.6g,\"y\":%.6g,\"rotation\":%u",
+                         tidy_m(t->x), tidy_m(t->y), t->rotation);
+        }
+        stream_text(s, text, n);
+        stream_text(s, "}", 1);
+    }
+    stream_text(s, "]}", 2);
+    esp_err_t err = stream_end(s);
+    free(list);
     return err;
 }
 

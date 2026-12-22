@@ -12,11 +12,12 @@
 #include "effects/effect_audio_ripple.h"
 #include "effects/effect_audio_spectrum.h"
 #include "audio_engine_fw.h"
+#include <esp_attr.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <nvs.h>
+#include <stdlib.h>
 #include <string.h>
-#include <math.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
@@ -70,7 +71,10 @@ const scene_param_desc_t *scene_engine_find_param(const scene_engine_desc_t *eng
 
 static scene_t           s_active_scene;
 static bool              s_has_active_scene    = false;
-static scene_runtime_ctx_t s_runtime_ctx;
+static EXT_RAM_BSS_ATTR scene_runtime_ctx_t s_runtime_ctx; // the engine task's
+// Asks the engine task to start s_runtime_ctx afresh. Only it touches the
+// context, so a reset never lands in the middle of a frame.
+static volatile bool       s_ctx_stale = true;
 static SemaphoreHandle_t s_active_mutex;
 
 // Set while the status display shows setup progress on the tiles.
@@ -166,7 +170,7 @@ static bool              s_rt_has_pending  = false;
 // Engine task only:
 static uint8_t           s_rt_shown[NANOLEAF_MAX_TILES * 3]; // frame on the tiles
 static size_t            s_rt_shown_pixels = 0;
-static uint8_t           s_rt_map[NANOLEAF_MAX_TILES];      // pixel -> short ID
+static uint16_t          s_rt_map[NANOLEAF_MAX_TILES];      // pixel -> index in the network
 static size_t            s_rt_map_count    = 0;
 static bool              s_rt_dirty        = false; // s_rt_shown not yet on the tiles
 static int               s_rt_last_bri     = -1;
@@ -307,7 +311,8 @@ static void draw_realtime(void)
 
     if (!nanoleaf_tile_lock()) return; // try again next frame
     bool redraw = s_rt_redraw;
-    if (redraw) s_rt_map_count = scene_engine_pixel_order(s_rt_map, NANOLEAF_MAX_TILES);
+    const nanoleaf_network_t *net = nanoleaf_get_network();
+    if (redraw) s_rt_map_count = scene_engine_pixel_order(net, s_rt_map, NANOLEAF_MAX_TILES);
     for (size_t i = 0; i < s_rt_map_count; i++) {
         uint8_t r = 0, g = 0, b = 0; // pixels the sender doesn't fill are black
         if (i < s_rt_shown_pixels) {
@@ -315,8 +320,9 @@ static void draw_realtime(void)
             g = s_rt_shown[i * 3 + 1];
             b = s_rt_shown[i * 3 + 2];
         }
-        if (redraw) nanoleaf_set_tile(s_rt_map[i], r, g, b, (uint8_t)bri);
-        else        nanoleaf_update_tile(s_rt_map[i], r, g, b, (uint8_t)bri);
+        uint16_t id = net->tiles[s_rt_map[i]].short_id;
+        if (redraw) nanoleaf_set_tile(id, r, g, b, (uint8_t)bri);
+        else        nanoleaf_update_tile(id, r, g, b, (uint8_t)bri);
     }
     nanoleaf_tile_unlock();
     if (redraw) s_rt_redraw = false;
@@ -374,10 +380,7 @@ static void scene_engine_task(void *arg)
         if (tiles_gen != s_tiles_generation) {
             s_tiles_generation = tiles_gen;
             s_rt_redraw = true;
-            if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                scene_runtime_reset(&s_runtime_ctx);
-                xSemaphoreGive(s_active_mutex);
-            }
+            s_ctx_stale = true;
             if (!s_has_active_scene) write_direct();
         }
 
@@ -392,7 +395,14 @@ static void scene_engine_task(void *arg)
 
         if (xSemaphoreTake(s_active_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
             has_scene = s_has_active_scene;
-            if (has_scene) scene_snap = s_active_scene;
+            if (has_scene) {
+                scene_snap = s_active_scene;
+                if (s_ctx_stale) {
+                    s_ctx_stale = false;
+                    scene_runtime_reset(&s_runtime_ctx);
+                    s_runtime_ctx.start_time_ms = now_ms; // not after this frame's time
+                }
+            }
             xSemaphoreGive(s_active_mutex);
         }
 
@@ -475,7 +485,7 @@ esp_err_t scene_engine_activate(uint32_t scene_id)
     s_has_active_scene  = true;
     s_active_scene_id   = scene_id;
     s_active_uses_audio = engine != NULL && engine->uses_audio;
-    scene_runtime_reset(&s_runtime_ctx);
+    s_ctx_stale = true;
 
     xSemaphoreGive(s_active_mutex);
     update_mic();
@@ -540,39 +550,52 @@ bool scene_engine_realtime_active(void)
     return s_realtime;
 }
 
-// Centres quantised to centimetres, so tiles in one column compare equal on x
-// and sort bottom to top.
-static int pixel_order_cmp(const nanoleaf_tile_t *a, const nanoleaf_tile_t *b)
+// Tiles whose centres are within this of the next one's are in one column.
+// Positions add up from tile to tile, so equal ones differ slightly.
+#define COLUMN_GAP_M 0.002f
+
+typedef struct {
+    float    x, y;
+    uint16_t tile;
+} pixel_t;
+
+static int by_x(const void *a, const void *b)
 {
-    if (a->positioned != b->positioned) return a->positioned ? -1 : 1;
-    if (a->positioned) {
-        long ax = lroundf(a->x * 100.0f), bx = lroundf(b->x * 100.0f);
-        if (ax != bx) return ax < bx ? -1 : 1;
-        long ay = lroundf(a->y * 100.0f), by = lroundf(b->y * 100.0f);
-        if (ay != by) return ay < by ? -1 : 1;
-    }
-    return (int)a->short_id - (int)b->short_id;
+    const pixel_t *p = a, *q = b;
+    if (p->x != q->x) return p->x < q->x ? -1 : 1;
+    return (int)p->tile - (int)q->tile;
 }
 
-size_t scene_engine_pixel_order(uint8_t *short_ids, size_t max)
+static int by_y(const void *a, const void *b)
 {
-    const nanoleaf_network_t *net = nanoleaf_get_network();
-    const nanoleaf_tile_t *sorted[NANOLEAF_MAX_TILES];
-    size_t n = net->count < NANOLEAF_MAX_TILES ? net->count : NANOLEAF_MAX_TILES;
+    const pixel_t *p = a, *q = b;
+    if (p->y != q->y) return p->y < q->y ? -1 : 1;
+    return (int)p->tile - (int)q->tile;
+}
 
-    // Insertion sort: at most 32 tiles.
+size_t scene_engine_pixel_order(const nanoleaf_network_t *net, uint16_t *tiles, size_t max)
+{
+    size_t n = net->count < NANOLEAF_MAX_TILES ? net->count : NANOLEAF_MAX_TILES;
+    pixel_t *px = malloc((n + 1) * sizeof(*px)); // too big for the stack with 500
+    if (px == NULL) return 0;
+
+    size_t placed = 0;
     for (size_t i = 0; i < n; i++) {
         const nanoleaf_tile_t *t = &net->tiles[i];
-        size_t j = i;
-        while (j > 0 && pixel_order_cmp(t, sorted[j - 1]) < 0) {
-            sorted[j] = sorted[j - 1];
-            j--;
-        }
-        sorted[j] = t;
+        if (t->positioned) px[placed++] = (pixel_t){ t->x, t->y, (uint16_t)i };
+    }
+    qsort(px, placed, sizeof(*px), by_x);
+    for (size_t from = 0, to; from < placed; from = to) {
+        for (to = from + 1; to < placed && px[to].x - px[to - 1].x < COLUMN_GAP_M; to++) {}
+        qsort(&px[from], to - from, sizeof(*px), by_y);
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (!net->tiles[i].positioned) px[placed++].tile = (uint16_t)i;
     }
 
     if (n > max) n = max;
-    for (size_t i = 0; i < n; i++) short_ids[i] = sorted[i]->short_id;
+    for (size_t i = 0; i < n; i++) tiles[i] = px[i].tile;
+    free(px);
     return n;
 }
 
@@ -634,7 +657,7 @@ uint8_t scene_engine_get_brightness(void)
 // Tile write helpers
 // -------------------------------------------------------------------------
 
-esp_err_t scene_write_tile(uint8_t short_id,
+esp_err_t scene_write_tile(uint16_t short_id,
                             uint8_t r, uint8_t g, uint8_t b,
                             uint8_t brightness)
 {

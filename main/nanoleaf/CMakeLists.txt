@@ -8,3 +8,7 @@ idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS "."
                        REQUIRES driver borealis freertos
                        PRIV_REQUIRES esp_timer)
+
+if(BOREALIS_MOCK_PANELS)
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_SOURCE_DIR}/test_apps/mock_panels")
+endif()

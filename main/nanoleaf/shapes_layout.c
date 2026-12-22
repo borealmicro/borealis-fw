@@ -1,7 +1,9 @@
 // The layout string's grammar and the panels' dimensions come from LeafBus
 // (https://github.com/MyrikLD/LeafBus, PROTOCOL.md section 7; MIT, copyright
 // 2026 Siarhei) and Christian Panton's Nanoleaf Shapes posts
-// (https://christian.panton.org/posts/nanoleaf-ctrl-pt1-5/).
+// (https://christian.panton.org/posts/nanoleaf-ctrl-pt1-5/). LeafBus's
+// lengths are the units of Nanoleaf's own API, not millimetres; the real
+// sizes are from Nanoleaf's spec sheets.
 
 #include "shapes_layout.h"
 #include <math.h>
@@ -30,7 +32,9 @@ static bool is_supply(uint8_t node)
     return ((node >> 4) & 7) == 1;
 }
 
-// Two of a panel's step bytes say what kind it is.
+// Two of a panel's step bytes say what kind it is. Not read from real panels
+// yet: Elements (their code is from LeafBus) and the Blocks squares, which
+// are told by their number of connectors, one or two per side.
 static void note_kind(shapes_panel_t *p, uint8_t step_byte)
 {
     if (p->connectors == 3 && p->step == 0) {
@@ -38,6 +42,7 @@ static void note_kind(shapes_panel_t *p, uint8_t step_byte)
     } else if (p->connectors == 6 && p->step == 1) {
         if ((step_byte & 7) == 1) p->kind = SHAPES_HEXAGON;
         if ((step_byte & 7) == 2) p->kind = SHAPES_TRIANGLE;
+        if ((step_byte & 7) == 3) p->kind = SHAPES_ELEMENTS_HEXAGON;
     }
 }
 
@@ -75,6 +80,7 @@ size_t shapes_layout_parse(const uint8_t *str, size_t len, shapes_panel_t *panel
 
             shapes_panel_t *p = &panels[count];
             *p = (shapes_panel_t){
+                .kind       = conns == 4 ? SHAPES_SMALL_SQUARE : conns == 8 ? SHAPES_SQUARE : SHAPES_UNKNOWN,
                 .connectors = conns,
                 .root_conn  = root,
                 .parent     = (int16_t)cur,
@@ -102,7 +108,9 @@ size_t shapes_layout_parse(const uint8_t *str, size_t len, shapes_panel_t *panel
 // counter-clockwise.
 // --------------------------------------------------------------------------
 
-#define MINI_SIDE_M  0.067f
+// The side of a Mini Triangle, a Hexagon and a Small Square. Triangles and
+// Squares have sides twice as long.
+#define SIDE_M       0.115f
 #define DEG          (3.14159265f / 180.0f)
 
 static void rotate(float *x, float *y, int deg)
@@ -113,10 +121,15 @@ static void rotate(float *x, float *y, int deg)
     *x = rx;
 }
 
+static bool two_per_side(const shapes_panel_t *p)
+{
+    return p->connectors == 2 * p->n_edges;
+}
+
 // How far clockwise the side with connector `conn` is from side 0.
 static int side_angle(const shapes_panel_t *p, int conn)
 {
-    int side = p->kind == SHAPES_TRIANGLE ? ((conn + 1) / 2) % 3 : conn;
+    int side = two_per_side(p) ? ((conn + 1) / 2) % p->n_edges : conn;
     return side * (360 / p->n_edges);
 }
 
@@ -124,7 +137,7 @@ static int side_angle(const shapes_panel_t *p, int conn)
 static void connector_offset(const shapes_panel_t *p, int conn, float *x, float *y)
 {
     *x = 0.0f;
-    if (p->kind == SHAPES_TRIANGLE) // a quarter side either way from the middle
+    if (two_per_side(p)) // a quarter side either way from the middle
         *x = (conn % 2 ? 0.25f : -0.25f) * p->side_m;
     *y = -0.5f * p->side_m / tanf(180.0f / p->n_edges * DEG);
     rotate(x, y, -side_angle(p, conn));
@@ -135,10 +148,13 @@ void shapes_layout_place(shapes_panel_t *panels, size_t count)
     for (size_t i = 0; i < count; i++) {
         shapes_panel_t *p = &panels[i];
         switch (p->kind) {
-            case SHAPES_HEXAGON:       p->n_edges = 6; p->side_m = MINI_SIDE_M;     break;
-            case SHAPES_TRIANGLE:      p->n_edges = 3; p->side_m = MINI_SIDE_M * 2; break;
-            case SHAPES_MINI_TRIANGLE: p->n_edges = 3; p->side_m = MINI_SIDE_M;     break;
-            default:                   p->n_edges = 0; p->positioned = false;       continue;
+            case SHAPES_HEXAGON:
+            case SHAPES_ELEMENTS_HEXAGON: p->n_edges = 6; p->side_m = SIDE_M;     break;
+            case SHAPES_TRIANGLE:         p->n_edges = 3; p->side_m = SIDE_M * 2; break;
+            case SHAPES_MINI_TRIANGLE:    p->n_edges = 3; p->side_m = SIDE_M;     break;
+            case SHAPES_SQUARE:           p->n_edges = 4; p->side_m = SIDE_M * 2; break;
+            case SHAPES_SMALL_SQUARE:     p->n_edges = 4; p->side_m = SIDE_M;     break;
+            default:                      p->n_edges = 0; p->positioned = false;  continue;
         }
 
         int facing = side_angle(p, p->root_conn);

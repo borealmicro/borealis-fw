@@ -17,11 +17,15 @@ typedef enum {
     SHAPES_HEXAGON,
     SHAPES_TRIANGLE,
     SHAPES_MINI_TRIANGLE,
+    SHAPES_ELEMENTS_HEXAGON,
+    SHAPES_SQUARE,        // Blocks
+    SHAPES_SMALL_SQUARE,  // Blocks
+    SHAPES_KIND_COUNT,
 } shapes_kind_t;
 
 typedef struct {
     shapes_kind_t kind;
-    uint8_t  connectors;   // 6 on a Triangle: two per side
+    uint8_t  connectors;   // 6 on a Triangle, 8 on a Square: two per side
     uint8_t  root_conn;    // the connector facing the controller
     int16_t  parent;       // index of the panel on that connector, -1 = controller
     uint8_t  parent_conn;  // the parent's connector this panel is on

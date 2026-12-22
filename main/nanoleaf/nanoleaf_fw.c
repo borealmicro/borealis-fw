@@ -89,6 +89,7 @@ static nanoleaf_tile_t *add_tile(nanoleaf_network_t *net, const uint8_t *long_id
     t->short_id = short_id;
     memset(t->neighbor_short_id, NANOLEAF_NO_NEIGHBOR, sizeof(t->neighbor_short_id));
     memset(t->neighbor_edge,     NANOLEAF_NO_EDGE,     sizeof(t->neighbor_edge));
+    t->shape      = "triangle";
     t->n_edges    = NANOLEAF_TILE_N_EDGES;
     t->side_m     = NANOLEAF_TILE_SIDE_M;
     t->positioned = false;
@@ -444,6 +445,12 @@ esp_err_t nanoleaf_discover_tiles(void)
     return err;
 }
 
+bool nanoleaf_get_bus_stats(nanoleaf_bus_stats_t *out)
+{
+    (void)out;
+    return false;
+}
+
 bool nanoleaf_is_discovering(void)
 {
     return s_discovering;
@@ -587,7 +594,7 @@ esp_err_t nanoleaf_set_all(uint8_t r, uint8_t g, uint8_t b, uint8_t w, uint8_t b
     return ESP_OK;
 }
 
-esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
+esp_err_t nanoleaf_set_tile(uint16_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
 {
     esp_err_t err = nanoleaf_cmd_fade_color(short_id, r, g, b, 0, 0);
     if (err != ESP_OK) return err;
@@ -602,7 +609,7 @@ esp_err_t nanoleaf_set_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, u
     return ESP_OK;
 }
 
-esp_err_t nanoleaf_update_tile(uint8_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
+esp_err_t nanoleaf_update_tile(uint16_t short_id, uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
 {
     nanoleaf_tile_t *t = find_tile_by_short_id(&s_network, short_id);
     if (t == NULL) return ESP_ERR_NOT_FOUND;

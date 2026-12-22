@@ -199,11 +199,12 @@ void scene_engine_realtime_keepalive(void);
 bool scene_engine_realtime_active(void);
 
 /**
- * @brief The streamed pixel order: short IDs of the tiles for pixels 0, 1,
- * 2… Left to right, then bottom to top, by tile centre; tiles without a
- * position come last, by short ID. Returns the number of pixels.
+ * @brief The streamed pixel order: which of `net`'s tiles (indexes into
+ * net->tiles) are pixels 0, 1, 2… Left to right, then bottom to top, by tile
+ * centre; tiles without a position come last. Returns the number of pixels,
+ * 0 if out of memory.
  */
-size_t scene_engine_pixel_order(uint8_t *short_ids, size_t max);
+size_t scene_engine_pixel_order(const nanoleaf_network_t *net, uint16_t *tiles, size_t max);
 
 /**
  * @brief Start writing to the tiles. Until this is called the engine draws
@@ -343,7 +344,7 @@ void scene_engine_add_notify_cb(scene_engine_notify_fn_t cb);
  *
  * Drop-in replacement for nanoleaf_set_tile() inside effect update functions.
  */
-esp_err_t scene_write_tile(uint8_t short_id,
+esp_err_t scene_write_tile(uint16_t short_id,
                             uint8_t r, uint8_t g, uint8_t b,
                             uint8_t brightness);
 

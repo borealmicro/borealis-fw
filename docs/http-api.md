@@ -561,9 +561,9 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
   "active_scene_id": 4,
   "scene_fps": 29.7,
   "tiles": [
-    { "short_id": 1, "x":  0.000, "y":  0.000, "n_edges": 3, "side_m": 0.25, "rotation": 0.0,   "positioned": true },
-    { "short_id": 2, "x":  0.144, "y":  0.250, "n_edges": 3, "side_m": 0.25, "rotation": 180.0, "positioned": true },
-    { "short_id": 3, "x":  0.000, "y":  0.500, "n_edges": 3, "side_m": 0.25, "rotation": 0.0,   "positioned": true }
+    { "short_id": 1, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0,     "y": 0,    "rotation": 0,   "positioned": true },
+    { "short_id": 2, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0.144, "y": 0.25, "rotation": 180, "positioned": true },
+    { "short_id": 3, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0,     "y": 0.5,  "rotation": 0,   "positioned": true }
   ]
 }
 ```
@@ -572,12 +572,31 @@ Live output of the audio analysis that drives audio-reactive scenes. Values upda
 
 | Tile field | Description |
 |------------|-------------|
-| `short_id` | The panel's bus address. It changes every time the panels are discovered, and doesn't start at 1: each discovery uses a different range (1–32, 33–64 … 193–224) so that panels still holding an old address can't clash with new ones |
+| `short_id` | The panel's number, 1–500. Don't store it: it changes when panels are discovered again. On borealis-S1 it's the panel's place in the layout, from 1. On borealis-A1 it's a bus address that doesn't start at 1: each discovery uses a different range (1–32, 33–64 … 193–224) so that panels still holding an old address can't clash with new ones |
+| `shape` | `triangle`, `mini_triangle`, `hexagon`, `elements_hexagon`, `square`, `small_square` or `unknown`. Tell shapes apart by this: a Triangle and a Mini Triangle both have 3 edges. Firmware before 1.4.0 leaves it out |
 | `x`, `y` | World-space centroid in metres |
-| `n_edges` | Number of edges (3 = triangle, 4 = square, etc.) |
+| `n_edges` | Number of edges (3 = triangle, 4 = square, etc.; 0 = unknown) |
 | `side_m` | Physical side length in metres |
 | `rotation` | Tile rotation in degrees. For triangles, `0°` = apex up (▲), `180°` = apex down (▽) |
 | `positioned` | `false` if the tile could not be placed in the layout graph (disconnected topology) |
+
+borealis-A1 drives up to 32 panels and borealis-S1 up to 500, for which the response is about 60 KB. Read it when `tile_count` or the layout may have changed, not to follow the lights: use [`GET /api/v1/lights`](#get-apiv1lights) for that.
+
+borealis-S1 adds `panel_bus`, on how its connection to the panels is doing:
+
+```json
+"panel_bus": {
+  "power_supplies": 1, "frame_rate": 29.8, "poll_us": 850, "polls_failed": 0, "discoveries": 1, "discovery_ms": 45
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `power_supplies` | Power supplies connected to the panels |
+| `frame_rate` | Colour updates sent to the panels per second. About 1 while the colours don't change |
+| `poll_us` | How long the panels took to answer the last poll |
+| `polls_failed` | Polls without a complete answer, since boot |
+| `discoveries`, `discovery_ms` | Times the layout was read since boot, and how long the last one took |
 
 ---
 
@@ -592,14 +611,14 @@ The panels in the order a [DDP](ddp.md) stream addresses them, one pixel each.
 ```json
 {
   "pixels": [
-    { "index": 0, "short_id": 1, "n_edges": 3, "x": 0.0,   "y": 0.0,  "rotation": 0 },
-    { "index": 1, "short_id": 3, "n_edges": 3, "x": 0.0,   "y": 0.5,  "rotation": 0 },
-    { "index": 2, "short_id": 2, "n_edges": 3, "x": 0.144, "y": 0.25, "rotation": 180 }
+    { "index": 0, "short_id": 1, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0,     "y": 0,    "rotation": 0 },
+    { "index": 1, "short_id": 3, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0,     "y": 0.5,  "rotation": 0 },
+    { "index": 2, "short_id": 2, "shape": "triangle", "n_edges": 3, "side_m": 0.25, "x": 0.144, "y": 0.25, "rotation": 180 }
   ]
 }
 ```
 
-`x`, `y` (metres) and `rotation` (degrees) are as in [`GET /api/v1/diagnostics`](#get-apiv1diagnostics), and are omitted for a panel without a known position.
+The fields are as in [`GET /api/v1/diagnostics`](#get-apiv1diagnostics). `x`, `y` and `rotation` are omitted for a panel without a known position.
 
 ---
 
